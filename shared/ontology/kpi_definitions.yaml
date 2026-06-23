@@ -1,0 +1,82 @@
+---
+# KPI definitions — v2.0.0
+
+- id: stockout_rate
+  name: Stockout Rate
+  formula: stockout_events / demand_observation_count
+  directionality: lower_is_better
+  grains: [sku_dc_day, sku_store_day]
+  description: >
+    Frequency with which demand is unmet due to zero inventory.
+    Calculated as stockout events / total demand observations.
+    Lower values indicate better inventory availability.
+  gold_table: gold_demand_kpi_daily
+  outcome_column: stockout_rate
+  alert_threshold: 0.05
+  target: 0.02
+
+- id: fill_rate
+  name: Fill Rate
+  formula: fulfilled_quantity / order_quantity
+  directionality: higher_is_better
+  grains: [sku_dc_day, sku_supplier_day]
+  description: >
+    Proportion of demand satisfied on time from available stock.
+    Calculated as fulfilled quantity / total order quantity.
+    Higher values indicate better service levels.
+  gold_table: gold_demand_kpi_daily
+  outcome_column: fill_rate
+  alert_threshold: 0.92
+  target: 0.97
+
+- id: otifd
+  name: On-Time In-Full Delivery
+  formula: orders_delivered_otif / total_orders
+  directionality: higher_is_better
+  grains: [order_line_day, sku_dc_week]
+  description: >
+    Percentage of customer orders delivered on time AND in full.
+    The strictest customer service metric — a single late or short shipment fails.
+  gold_table: gold_order_fulfillment_daily
+  outcome_column: otifd_flag
+  alert_threshold: 0.90
+  target: 0.95
+
+- id: days_of_supply
+  name: Days of Supply
+  formula: dc_on_hand_units / avg_daily_demand_units
+  directionality: higher_is_better
+  grains: [sku_dc_day]
+  description: >
+    Forward-looking coverage expressed in days. Measures how long current
+    inventory will last given projected demand. Must exceed safety stock days.
+  gold_table: gold_inventory_snapshot
+  outcome_column: inventory_cover_days
+  alert_threshold: 7
+  target: 21
+
+- id: perfect_order_rate
+  name: Perfect Order Rate
+  formula: perfect_orders / total_orders
+  directionality: higher_is_better
+  grains: [order_line_day]
+  description: >
+    Orders delivered complete, on-time, undamaged, with correct documentation.
+    Composite metric across four dimensions of order excellence.
+  gold_table: gold_order_fulfillment_daily
+  outcome_column: perfect_order_flag
+  alert_threshold: 0.85
+  target: 0.92
+
+- id: supplier_otd
+  name: Supplier On-Time Delivery
+  formula: pos_delivered_on_time / total_pos
+  directionality: higher_is_better
+  grains: [sku_supplier_day, sku_supplier_week]
+  description: >
+    Percentage of purchase orders delivered by the supplier on or before
+    the promised delivery date. Leading indicator for downstream stockout risk.
+  gold_table: gold_purchase_order_fulfillment
+  outcome_column: supplier_otd_flag
+  alert_threshold: 0.85
+  target: 0.95

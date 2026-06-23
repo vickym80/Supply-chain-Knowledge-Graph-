@@ -1,0 +1,16 @@
+import type { NextConfig } from "next";
+
+const FASTAPI_URL = process.env.FASTAPI_URL ?? "http://localhost:9050";
+
+const nextConfig: NextConfig = {
+  async rewrites() {
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${FASTAPI_URL}/v1/:path*`,
+      },
+    ];
+  },
+};
+
+export default nextConfig;

@@ -1,0 +1,125 @@
+---
+# Driver → Intervention mapping — v2.0.0
+
+- driver_id: supplier_lead_time_delay
+  interventions:
+    - id: expedite_po
+      description: Expedite open POs to reduce lead times.
+      approval_required: false
+      action_owner: procurement_manager
+      system_of_record: ERP
+      estimated_impact_days: 3
+    - id: activate_alternate_supplier
+      description: Place orders with the approved backup supplier.
+      approval_required: true
+      action_owner: procurement_director
+      system_of_record: ERP
+      estimated_impact_days: 7
+
+- driver_id: low_inventory_cover
+  interventions:
+    - id: increase_safety_stock
+      description: Raise safety stock target at the DC.
+      approval_required: true
+      action_owner: supply_planner
+      system_of_record: inventory_management
+      estimated_impact_days: 5
+
+- driver_id: low_dc_inventory
+  interventions:
+    - id: rebalance_inventory
+      description: Transfer stock from surplus DCs.
+      approval_required: false
+      action_owner: network_planner
+      system_of_record: inventory_management
+      estimated_impact_days: 2
+    - id: adjust_replenishment_frequency
+      description: Increase replenishment order frequency.
+      approval_required: false
+      action_owner: supply_planner
+      system_of_record: inventory_management
+      estimated_impact_days: 3
+
+- driver_id: forecast_error
+  interventions:
+    - id: override_forecast
+      description: Adjust the demand forecast based on recent observations.
+      approval_required: false
+      action_owner: demand_planner
+      system_of_record: forecasting_system
+      estimated_impact_days: 1
+
+- driver_id: demand_spike
+  interventions:
+    - id: increase_safety_stock
+      description: Raise safety stock to buffer against sudden demand spikes.
+      approval_required: true
+      action_owner: supply_planner
+      system_of_record: inventory_management
+      estimated_impact_days: 5
+    - id: override_forecast
+      description: Adjust forecast to reflect unexpected demand increase.
+      approval_required: false
+      action_owner: demand_planner
+      system_of_record: forecasting_system
+      estimated_impact_days: 1
+
+- driver_id: inbound_delay
+  interventions:
+    - id: expedite_po
+      description: Expedite inbound shipments to reduce delay.
+      approval_required: false
+      action_owner: procurement_manager
+      system_of_record: ERP
+      estimated_impact_days: 2
+    - id: air_freight_escalation
+      description: Escalate sea freight to air to recover transit time.
+      approval_required: true
+      action_owner: logistics_director
+      system_of_record: TMS
+      estimated_impact_days: 1
+    - id: rebalance_inventory
+      description: Transfer inventory from other DCs to cover inbound delays.
+      approval_required: false
+      action_owner: network_planner
+      system_of_record: inventory_management
+      estimated_impact_days: 2
+
+- driver_id: port_congestion
+  interventions:
+    - id: port_diversion
+      description: Reroute vessel to an alternative less-congested port.
+      approval_required: true
+      action_owner: logistics_director
+      system_of_record: TMS
+      estimated_impact_days: 2
+    - id: air_freight_escalation
+      description: Switch critical SKUs to air freight to bypass port delays.
+      approval_required: true
+      action_owner: logistics_director
+      system_of_record: TMS
+      estimated_impact_days: 1
+
+- driver_id: component_shortage
+  interventions:
+    - id: activate_alternate_supplier
+      description: Qualify and activate an alternative component supplier.
+      approval_required: true
+      action_owner: procurement_director
+      system_of_record: ERP
+      estimated_impact_days: 14
+
+- driver_id: promotion_execution_failure
+  interventions:
+    - id: override_forecast
+      description: Adjust demand plan to reflect the promotional volume.
+      approval_required: false
+      action_owner: demand_planner
+      system_of_record: forecasting_system
+      estimated_impact_days: 1
+    - id: increase_safety_stock
+      description: Pre-position additional inventory ahead of the promotion.
+      approval_required: true
+      action_owner: supply_planner
+      system_of_record: inventory_management
+      estimated_impact_days: 5

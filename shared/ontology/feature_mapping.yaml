@@ -1,0 +1,80 @@
+---
+# Mapping of features to data columns and gold tables.
+# Each entry indicates which table and column are used to compute or observe a feature.
+
+- id: supplier_lead_time_days
+  name: Supplier Lead Time Days
+  gold_table: gold_purchase_order_fulfillment
+  column: supplier_lead_time_days
+  grain: sku_supplier_day
+  description: Average number of days between purchase order creation and receipt at the DC.
+
+- id: po_expected_arrival_date
+  name: PO Expected Arrival Date
+  gold_table: gold_purchase_order_fulfillment
+  column: po_expected_arrival_date
+  grain: sku_supplier_day
+  description: Expected arrival date of a purchase order.
+
+- id: po_actual_arrival_date
+  name: PO Actual Arrival Date
+  gold_table: gold_purchase_order_fulfillment
+  column: po_actual_arrival_date
+  grain: sku_supplier_day
+  description: Actual arrival date of a purchase order.
+
+- id: inbound_delay_hours
+  name: Inbound Delay Hours
+  gold_table: gold_purchase_order_fulfillment
+  column: inbound_delay_hours
+  grain: sku_supplier_day
+  description: Number of hours by which inbound shipments are delayed.
+
+- id: dc_on_hand_units
+  name: DC On‑Hand Units
+  gold_table: gold_inventory_snapshot
+  column: dc_on_hand_units
+  grain: sku_dc_day
+  description: Total units on hand at the distribution centre.
+
+- id: inventory_cover_days
+  name: Inventory Cover Days
+  gold_table: gold_inventory_snapshot
+  column: inventory_cover_days
+  grain: sku_dc_day
+  description: Number of days the current inventory will last based on forecasted demand.
+
+- id: stockout_flag
+  name: Stockout Flag
+  gold_table: gold_demand_kpi_daily
+  column: stockout_flag
+  grain: sku_dc_day
+  description: Binary indicator of whether a stockout occurred on a given day.
+
+- id: demand_units
+  name: Demand Units
+  gold_table: gold_demand_kpi_daily
+  column: demand_units
+  grain: sku_dc_day
+  description: Total units of demand observed for a SKU at a DC on a given day.
+
+- id: forecast_units
+  name: Forecast Units
+  gold_table: gold_demand_kpi_daily
+  column: forecast_units
+  grain: sku_dc_day
+  description: Forecasted units of demand for a SKU at a DC on a given day.
+
+- id: forecast_error_pct
+  name: Forecast Error Percentage
+  gold_table: gold_demand_kpi_daily
+  column: forecast_error_pct
+  grain: sku_dc_day
+  description: Percentage deviation between forecasted and actual demand.
+
+- id: promotion_flag
+  name: Promotion Flag
+  gold_table: gold_demand_kpi_daily
+  column: promotion_flag
+  grain: sku_dc_day
+  description: Indicates whether a promotion was running for the SKU on a given day.

@@ -1,0 +1,322 @@
+---
+# Supply Chain Causal Knowledge Graph — Edge Definitions v2.0.0
+# All v1.0 edges are preserved. New properties: ate_estimate, valid_from,
+# valid_to, provenance, is_validated, applicable_kpis, applicable_grains.
+
+# ── Business Relationships ─────────────────────────────────────────────────────
+- source: SKU_1001
+  target: Supplier_A
+  type: SUPPLIED_BY
+
+- source: SKU_1001
+  target: Supplier_C
+  type: SUPPLIED_BY
+
+- source: SKU_1001
+  target: DC_EAST
+  type: STORED_AT
+
+- source: SKU_1001
+  target: DC_WEST
+  type: STORED_AT
+
+- source: SKU_1002
+  target: DC_EAST
+  type: STORED_AT
+
+- source: Supplier_A
+  target: DC_EAST
+  type: SHIPS_TO
+
+- source: Supplier_A
+  target: DC_WEST
+  type: SHIPS_TO
+
+- source: Supplier_C
+  target: DC_EAST
+  type: SHIPS_TO
+
+- source: Supplier_B
+  target: Supplier_A
+  type: SUPPLIES_TO
+
+# ── Core Causal Chain: Demand → Stockout ──────────────────────────────────────
+- source: demand_spike
+  target: inventory_depletion
+  type: CAUSES
+  confidence: 0.80
+  lag_days_min: 0
+  lag_days_max: 2
+  evidence_type: historical_correlation
+  is_validated: true
+  ate_estimate: 0.42
+  ate_ci_lower: 0.28
+  ate_ci_upper: 0.56
+  applicable_kpis: [stockout_rate, fill_rate, days_of_supply]
+  applicable_grains: [sku_dc_day]
+  provenance: "Data science team model v3 — 2024-Q2"
+
+- source: inventory_depletion
+  target: low_inventory_cover
+  type: CAUSES
+  confidence: 0.85
+  lag_days_min: 0
+  lag_days_max: 1
+  evidence_type: domain_rule
+  is_validated: true
+  applicable_kpis: [stockout_rate, days_of_supply]
+  provenance: "SME review — Supply Planning 2024-Q1"
+
+- source: low_inventory_cover
+  target: stockout_rate
+  type: CAUSES
+  confidence: 0.90
+  lag_days_min: 0
+  lag_days_max: 1
+  evidence_type: domain_rule
+  is_validated: true
+  ate_estimate: 0.61
+  ate_ci_lower: 0.49
+  ate_ci_upper: 0.73
+  applicable_kpis: [stockout_rate]
+  provenance: "Domain rule — confirmed by RCA audit 2024"
+
+- source: forecast_error
+  target: low_inventory_cover
+  type: CAUSES
+  confidence: 0.75
+  lag_days_min: 0
+  lag_days_max: 3
+  evidence_type: historical_correlation
+  is_validated: true
+  ate_estimate: 0.29
+  ate_ci_lower: 0.14
+  ate_ci_upper: 0.44
+  applicable_kpis: [stockout_rate, fill_rate]
+
+- source: demand_spike
+  target: forecast_error
+  type: CONTRIBUTES_TO
+  confidence: 0.70
+  evidence_type: domain_rule
+  is_validated: true
+  applicable_kpis: [stockout_rate, fill_rate]
+
+# ── Supplier / Inbound Chain ───────────────────────────────────────────────────
+- source: supplier_lead_time_delay
+  target: inbound_delay
+  type: CAUSES
+  confidence: 0.86
+  lag_days_min: 1
+  lag_days_max: 5
+  evidence_type: SME_validated
+  is_validated: true
+  ate_estimate: 0.73
+  ate_ci_lower: 0.60
+  ate_ci_upper: 0.86
+  applicable_kpis: [stockout_rate, fill_rate, supplier_otd]
+  provenance: "SME — Procurement ops 2024-Q1"
+
+- source: inbound_delay
+  target: low_dc_inventory
+  type: CAUSES
+  confidence: 0.88
+  lag_days_min: 0
+  lag_days_max: 2
+  evidence_type: SME_validated
+  is_validated: true
+  applicable_kpis: [stockout_rate, days_of_supply]
+
+- source: low_dc_inventory
+  target: low_inventory_cover
+  type: CAUSES
+  confidence: 0.92
+  lag_days_min: 0
+  lag_days_max: 1
+  evidence_type: SME_validated
+  is_validated: true
+  applicable_kpis: [stockout_rate, days_of_supply]
+
+- source: low_dc_inventory
+  target: replenishment_delay
+  type: CAUSES
+  confidence: 0.78
+  lag_days_min: 1
+  lag_days_max: 3
+  evidence_type: historical_correlation
+  applicable_kpis: [stockout_rate, otifd]
+
+- source: replenishment_delay
+  target: stockout_rate
+  type: CAUSES
+  confidence: 0.72
+  lag_days_min: 1
+  lag_days_max: 4
+  evidence_type: historical_correlation
+  applicable_kpis: [stockout_rate]
+
+# ── Port & Logistics Chain ─────────────────────────────────────────────────────
+- source: port_congestion
+  target: inbound_delay
+  type: CAUSES
+  confidence: 0.82
+  lag_days_min: 3
+  lag_days_max: 14
+  evidence_type: historical_correlation
+  is_validated: true
+  ate_estimate: 0.38
+  ate_ci_lower: 0.22
+  ate_ci_upper: 0.54
+  applicable_kpis: [stockout_rate, supplier_otd]
+  provenance: "Port event data correlation — 2023-Q3"
+
+- source: carrier_capacity_constraint
+  target: inbound_delay
+  type: CAUSES
+  confidence: 0.74
+  lag_days_min: 2
+  lag_days_max: 10
+  evidence_type: historical_correlation
+  applicable_kpis: [stockout_rate, otifd]
+
+- source: customs_delay
+  target: inbound_delay
+  type: CAUSES
+  confidence: 0.79
+  lag_days_min: 1
+  lag_days_max: 7
+  evidence_type: SME_validated
+  applicable_kpis: [stockout_rate, supplier_otd]
+
+# ── Tier-2 Supply Chain ────────────────────────────────────────────────────────
+- source: component_shortage
+  target: supplier_lead_time_delay
+  type: CAUSES
+  confidence: 0.78
+  lag_days_min: 7
+  lag_days_max: 21
+  evidence_type: SME_validated
+  is_validated: true
+  ate_estimate: 0.34
+  ate_ci_lower: 0.18
+  ate_ci_upper: 0.49
+  applicable_kpis: [stockout_rate, supplier_otd]
+  provenance: "Supplier ops review — 2024-Q1"
+
+# ── Quality & Warehouse ────────────────────────────────────────────────────────
+- source: quality_rejection
+  target: low_dc_inventory
+  type: CAUSES
+  confidence: 0.70
+  lag_days_min: 0
+  lag_days_max: 1
+  evidence_type: domain_rule
+  applicable_kpis: [stockout_rate, fill_rate]
+
+- source: warehouse_capacity_breach
+  target: replenishment_delay
+  type: CAUSES
+  confidence: 0.65
+  lag_days_min: 1
+  lag_days_max: 3
+  evidence_type: historical_correlation
+  applicable_kpis: [otifd, stockout_rate]
+
+# ── Commercial / Forecast ──────────────────────────────────────────────────────
+- source: promotion_execution_failure
+  target: forecast_error
+  type: CAUSES
+  confidence: 0.77
+  lag_days_min: 0
+  lag_days_max: 3
+  evidence_type: SME_validated
+  applicable_kpis: [stockout_rate, fill_rate]
+
+- source: promotion_execution_failure
+  target: demand_spike
+  type: CONTRIBUTES_TO
+  confidence: 0.68
+  evidence_type: historical_correlation
+  applicable_kpis: [stockout_rate, fill_rate]
+
+# ── Cross-KPI Chains ───────────────────────────────────────────────────────────
+- source: low_inventory_cover
+  target: fill_rate
+  type: CAUSES
+  confidence: 0.88
+  lag_days_min: 0
+  lag_days_max: 1
+  evidence_type: domain_rule
+  applicable_kpis: [fill_rate]
+
+- source: supplier_lead_time_delay
+  target: otifd
+  type: CAUSES
+  confidence: 0.81
+  lag_days_min: 1
+  lag_days_max: 7
+  evidence_type: historical_correlation
+  applicable_kpis: [otifd]
+
+- source: inbound_delay
+  target: otifd
+  type: CAUSES
+  confidence: 0.85
+  lag_days_min: 0
+  lag_days_max: 3
+  evidence_type: SME_validated
+  applicable_kpis: [otifd]
+
+- source: low_inventory_cover
+  target: days_of_supply
+  type: CAUSES
+  confidence: 0.95
+  lag_days_min: 0
+  lag_days_max: 0
+  evidence_type: domain_rule
+  applicable_kpis: [days_of_supply]
+
+# ── Intervention Relationships ─────────────────────────────────────────────────
+- source: expedite_po
+  target: supplier_lead_time_delay
+  type: MITIGATES
+
+- source: increase_safety_stock
+  target: low_inventory_cover
+  type: MITIGATES
+
+- source: rebalance_inventory
+  target: low_dc_inventory
+  type: MITIGATES
+
+- source: override_forecast
+  target: forecast_error
+  type: MITIGATES
+
+- source: activate_alternate_supplier
+  target: supplier_lead_time_delay
+  type: MITIGATES
+
+- source: activate_alternate_supplier
+  target: component_shortage
+  type: MITIGATES
+
+- source: air_freight_escalation
+  target: inbound_delay
+  type: MITIGATES
+
+- source: air_freight_escalation
+  target: port_congestion
+  type: MITIGATES
+
+- source: port_diversion
+  target: port_congestion
+  type: MITIGATES
+
+- source: adjust_replenishment_frequency
+  target: low_dc_inventory
+  type: MITIGATES
+
+- source: adjust_replenishment_frequency
+  target: replenishment_delay
+  type: MITIGATES
