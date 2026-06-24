@@ -1,0 +1,64 @@
+---
+# Logistics network nodes — ports, lanes, carriers.
+# These extend the base ontology with physical supply chain topology.
+
+# ── Carriers ──────────────────────────────────────────────────────────────────
+- id: Carrier_DHL
+  label: Carrier
+  name: DHL Express
+  mode: air
+  reliability_score: 0.93
+
+- id: Carrier_Maersk
+  label: Carrier
+  name: Maersk Line
+  mode: sea
+  reliability_score: 0.87
+
+- id: Carrier_UPS
+  label: Carrier
+  name: UPS Supply Chain
+  mode: ground
+  reliability_score: 0.91
+
+# ── Ports ──────────────────────────────────────────────────────────────────────
+- id: port_shanghai
+  label: Port
+  name: Port of Shanghai
+  country: CN
+  risk_level: medium
+  avg_dwell_days: 3.2
+
+- id: port_los_angeles
+  label: Port
+  name: Port of Los Angeles
+  country: US
+  risk_level: high
+  avg_dwell_days: 5.8
+
+- id: port_rotterdam
+  label: Port
+  name: Port of Rotterdam
+  country: NL
+  risk_level: low
+  avg_dwell_days: 2.1
+
+# ── Transport Lanes ────────────────────────────────────────────────────────────
+- id: lane_shanghai_dc_east
+  label: TransportLane
+  name: Shanghai → DC East (Sea)
+  origin_port: port_shanghai
+  destination_dc: DC_EAST
+  avg_transit_days: 18
+  mode: sea
+  is_primary: true
+
+- id: lane_shanghai_dc_east_air
+  label: TransportLane
+  name: Shanghai → DC East (Air — Escalation)
+  origin_port: port_shanghai
+  destination_dc: DC_EAST
+  avg_transit_days: 3
+  mode: air
+  is_primary: false
+  cost_premium_pct: 280

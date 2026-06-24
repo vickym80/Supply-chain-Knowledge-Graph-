@@ -1,0 +1,38 @@
+---
+# Risk taxonomy nodes — loaded as supplements to nodes.yaml.
+# Risk nodes are labelled with their specific risk type AND the base RiskNode label.
+
+- id: geopolitical_risk
+  label: GeopoliticalRisk
+  name: Geopolitical Risk
+  description: Trade disruptions, tariffs, sanctions, or conflict affecting supply flows.
+  risk_category: external
+  impact_horizon_days: 90
+
+- id: supply_concentration_risk
+  label: SupplyRisk
+  name: Single Supplier Dependency Risk
+  description: Over-reliance on a single supplier or geography for a critical SKU.
+  risk_category: structural
+
+- id: demand_volatility_risk
+  label: DemandRisk
+  name: Demand Volatility Risk
+  description: Unpredictable demand patterns that exceed forecast model capability.
+  risk_category: commercial
+
+- id: logistics_disruption_risk
+  label: LogisticsRisk
+  name: Logistics Disruption Risk
+  description: Port congestion, carrier bankruptcy, or lane closure risk.
+  risk_category: operational
+
+- id: regulatory_compliance_risk
+  label: ComplianceRequirement
+  name: Regulatory Compliance Risk
+  description: Non-compliance with import/export regulations, food safety, or cold chain.
+  regulation: multi_jurisdiction
+  risk_category: compliance
+
+# Risk → Driver amplification edges (stored alongside nodes for co-loading)
+# These are loaded by neo4j_loader.py via the risk_taxonomy.yaml edge extension

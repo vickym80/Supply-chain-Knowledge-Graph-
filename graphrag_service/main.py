@@ -35,6 +35,10 @@ from fastapi.security import OAuth2PasswordRequestForm
 
 from config.settings import Settings, get_settings
 from graph_loader.networkx_loader import build_graph
+from graph_loader.neo4j_graph_builder import (
+    build_graph_from_neo4j,
+    get_neo4j_client_from_settings,
+)
 from .audit_log import AuditMiddleware
 from .auth import Token, TokenData, login_for_access_token
 from .context_packer import OntologyMappings, pack_path
@@ -55,9 +59,21 @@ from .schemas import (
 
 @lru_cache(maxsize=1)
 def _get_graph() -> nx.DiGraph:
+    """Return the causal knowledge graph.
+
+    Selects the backend based on GRAPH_BACKEND env var:
+    - "neo4j"    → fetches live data from Neo4j (production)
+    - "networkx" → reads local YAML files (default / offline dev)
+    """
     settings = get_settings()
     base_dir = Path(__file__).resolve().parent.parent
     ontology_dir = base_dir / settings.ontology_dir
+
+    if settings.graph_backend == "neo4j":
+        client = get_neo4j_client_from_settings()
+        return build_graph_from_neo4j(client)
+
+    # Default: NetworkX from YAML
     return build_graph(ontology_dir / "nodes.yaml", ontology_dir / "edges.yaml")
 
 
@@ -68,7 +84,37 @@ def _get_mappings() -> OntologyMappings:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    # Pre-warm all caches so the first request is not cold
+    settings = get_settings()
+
+    # ── Neo4j startup tasks ────────────────────────────────────────────────
+    if settings.graph_backend == "neo4j":
+        import logging as _logging
+        _log = _logging.getLogger(__name__)
+        try:
+            client = get_neo4j_client_from_settings()
+            alive = client.health_check()
+            if not alive:
+                _log.error("Neo4j health check failed — falling back to NetworkX loader")
+            else:
+                _log.info("Neo4j connected and healthy")
+                # Create schema constraints idempotently on first startup
+                client.create_schema_constraints()
+
+                # Optionally seed YAML ontology into Neo4j (set NEO4J_SEED_ON_STARTUP=true
+                # the first time or after an ontology update; false thereafter)
+                if settings.neo4j_seed_on_startup:
+                    from graph_loader.neo4j_loader import load_ontology
+                    base_dir = Path(__file__).resolve().parent.parent
+                    ontology_dir = base_dir / settings.ontology_dir
+                    summary = load_ontology(client, ontology_dir, settings.ontology_version)
+                    _log.info("Ontology seeded into Neo4j: %s", summary)
+        except Exception as exc:  # noqa: BLE001
+            import logging as _logging2
+            _logging2.getLogger(__name__).warning(
+                "Neo4j startup failed (%s) — service will attempt to continue", exc
+            )
+
+    # ── Pre-warm all caches so the first request is not cold ──────────────
     _get_graph()
     _get_mappings()
     # Trigger sentence-transformer + ChromaDB load at startup, not on first request
@@ -234,7 +280,32 @@ def _build_v1_router() -> APIRouter:
     @router.get("/graph/edges", tags=["graph"])
     async def get_graph_edges(
         _user: TokenData = Depends(require_analyst),
+        settings: Settings = Depends(get_settings),
     ) -> list[dict[str, Any]]:
+        # When Neo4j is active, query directly so ATE writebacks are reflected
+        # immediately without needing a /graph/refresh call.
+        if settings.graph_backend == "neo4j":
+            try:
+                from graphrag_service.cypher_templates import ALL_EDGES_QUERY
+                client = get_neo4j_client_from_settings()
+                records = client.run_query(ALL_EDGES_QUERY)
+                return [
+                    {
+                        "id": f"{r['source']}--{r['target']}",
+                        "source": r["source"],
+                        "target": r["target"],
+                        "relation": r.get("type", "RELATES_TO"),
+                        "confidence": r.get("confidence") if r.get("confidence") is not None else 0.5,
+                        "ate_estimate": r.get("ate_estimate"),
+                        "ate_ci_lower": r.get("ate_ci_lower"),
+                        "ate_ci_upper": r.get("ate_ci_upper"),
+                        "is_validated": bool(r.get("is_validated", False)),
+                    }
+                    for r in records
+                ]
+            except Exception:  # noqa: BLE001
+                pass  # fall through to NetworkX path on error
+
         G = _get_graph()
         edges = []
         for i, (src, tgt, attrs) in enumerate(G.edges(data=True)):
@@ -367,7 +438,29 @@ def _build_v1_router() -> APIRouter:
 
         # ── Stage 2+3: Path retrieval + 6-signal scoring (C1: pass context) ───
         t1 = time.perf_counter()
-        raw_paths = find_causal_paths(G, kpi, max_depth=5, max_paths=5)
+        settings = get_settings()
+
+        # When Neo4j is the active backend, use the hybrid retriever which
+        # merges NetworkX DFS paths with Cypher-traversed paths, deduplicates
+        # them, and returns a unified candidate list.  NetworkX-only mode uses
+        # the plain DFS retriever.
+        if settings.graph_backend == "neo4j":
+            from graphrag_service.hybrid_retriever import retrieve_paths as _hybrid_retrieve
+            _neo4j_cl = get_neo4j_client_from_settings()
+            _hybrid_pairs = _hybrid_retrieve(
+                G, kpi,
+                business_context=business_context,
+                time_window=time_window,
+                max_paths=5,
+                max_depth=5,
+                neo4j_client=_neo4j_cl,
+            )
+            raw_paths = [p for p, _ in _hybrid_pairs]
+            retrieval_method = "neo4j_cypher + networkx_dfs + 6signal_scorer"
+        else:
+            raw_paths = find_causal_paths(G, kpi, max_depth=5, max_paths=5)
+            retrieval_method = "networkx_dfs + 6signal_scorer"
+
         path_pairs: list[tuple[list[str], Any, Any]] = []
         for path in raw_paths:
             bd = score_path_with_breakdown(
@@ -381,7 +474,7 @@ def _build_v1_router() -> APIRouter:
 
         lifecycle.append({
             "stage": "path_retrieval_and_scoring",
-            "method": "networkx_dfs + 6signal_scorer",
+            "method": retrieval_method,
             "duration_ms": round((time.perf_counter() - t1) * 1000),
             "paths_found": len(path_pairs),
             "top_score": round(path_pairs[0][2].composite, 3) if path_pairs else 0,
@@ -407,11 +500,48 @@ def _build_v1_router() -> APIRouter:
         )
         baseline = run_baseline_rca(rca_input)
         refined = run_causal_rca(rca_input, baseline)
+
+        # ── ATE writeback → Neo4j edges ────────────────────────────────────
+        ate_edges_written = 0
+        if settings.graph_backend == "neo4j":
+            try:
+                from graph_loader.neo4j_graph_builder import write_ate_to_edges as _write_ate
+                _neo4j_cl_wb = get_neo4j_client_from_settings()
+                ate_updates: list[dict[str, Any]] = []
+                # Build a lookup: treatment → path node list
+                _path_lookup: dict[str, list[str]] = {}
+                for _p, _pk, _ in path_pairs:
+                    for _t in _pk.candidate_treatments:
+                        _path_lookup[_t] = _p
+
+                for rc in refined:
+                    if rc.causal_effect is None:
+                        continue
+                    path_nodes = _path_lookup.get(rc.root_cause, [])
+                    if len(path_nodes) < 2:
+                        continue
+                    ci = rc.causal_effect.confidence_interval
+                    # Write ATE to every edge along the path (marks the full chain)
+                    for _i in range(len(path_nodes) - 1):
+                        ate_updates.append({
+                            "src": path_nodes[_i],
+                            "tgt": path_nodes[_i + 1],
+                            "ate_estimate": rc.causal_effect.estimate,
+                            "ate_ci_lower": ci[0] if ci else 0.0,
+                            "ate_ci_upper": ci[1] if len(ci) > 1 else 0.0,
+                            "p_value": rc.causal_effect.p_value,
+                        })
+                ate_edges_written = _write_ate(_neo4j_cl_wb, ate_updates)
+            except Exception as _ate_exc:  # noqa: BLE001
+                import logging as _lg
+                _lg.getLogger(__name__).warning("ATE writeback skipped: %s", _ate_exc)
+
         lifecycle.append({
             "stage": "causal_estimation",
             "method": "dowhy_backdoor",
             "duration_ms": round((time.perf_counter() - t2) * 1000),
             "root_causes_identified": len(refined),
+            "ate_edges_written_to_neo4j": ate_edges_written,
         })
 
         # ── Stage 5: Recommendation ranking (H4: ranker now wired) ───────────
@@ -605,8 +735,97 @@ def _build_v1_router() -> APIRouter:
             "version": settings.ontology_version,
             "node_count": G.number_of_nodes(),
             "edge_count": G.number_of_edges(),
+            "backend": settings.graph_backend,
             "last_updated": datetime.date.today().isoformat(),
         }
+
+    # ── Neo4j management endpoints ─────────────────────────────────────────────
+
+    @router.get("/graph/neo4j-health", tags=["graph"])
+    async def neo4j_health(
+        _user: TokenData = Depends(require_analyst),
+        settings: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        """Test Neo4j connectivity and return basic stats."""
+        import time
+        if settings.graph_backend != "neo4j":
+            return {
+                "backend": "networkx",
+                "status": "not_applicable",
+                "message": "Set GRAPH_BACKEND=neo4j to enable Neo4j mode.",
+            }
+        t0 = time.monotonic()
+        try:
+            client = get_neo4j_client_from_settings()
+            alive = client.health_check()
+            latency_ms = round((time.monotonic() - t0) * 1000)
+            if not alive:
+                return {"backend": "neo4j", "status": "error", "latency_ms": latency_ms}
+            # Node count query
+            rows = client.run_query("MATCH (n:OntologyNode) RETURN count(n) AS cnt")
+            node_count = rows[0]["cnt"] if rows else 0
+            rows2 = client.run_query("MATCH ()-[r]->() RETURN count(r) AS cnt")
+            edge_count = rows2[0]["cnt"] if rows2 else 0
+            return {
+                "backend": "neo4j",
+                "status": "ok",
+                "latency_ms": latency_ms,
+                "uri": settings.neo4j_uri,
+                "database": settings.neo4j_database,
+                "node_count": node_count,
+                "edge_count": edge_count,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "backend": "neo4j",
+                "status": "error",
+                "latency_ms": round((time.monotonic() - t0) * 1000),
+                "error": str(exc),
+            }
+
+    @router.post("/graph/refresh", tags=["graph"])
+    async def refresh_graph(
+        _user: TokenData = Depends(require_analyst),
+        settings: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        """Reload the in-memory graph from the backend (Neo4j or YAML).
+
+        Call this after ontology updates to pick up changes without restarting
+        the service.  Clears the lru_cache on _get_graph().
+        """
+        _get_graph.cache_clear()
+        G = _get_graph()
+        return {
+            "status": "refreshed",
+            "backend": settings.graph_backend,
+            "node_count": G.number_of_nodes(),
+            "edge_count": G.number_of_edges(),
+        }
+
+    @router.post("/graph/seed-neo4j", tags=["graph"])
+    async def seed_neo4j(
+        _user: TokenData = Depends(require_analyst),
+        settings: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        """Upsert the YAML ontology into Neo4j (idempotent, re-runnable).
+
+        Use this to push a fresh ontology build into the live graph without
+        restarting the service.
+        """
+        if settings.graph_backend != "neo4j":
+            raise HTTPException(
+                status_code=400,
+                detail="GRAPH_BACKEND must be 'neo4j' to use this endpoint.",
+            )
+        from graph_loader.neo4j_loader import load_ontology
+        client = get_neo4j_client_from_settings()
+        base_dir = Path(__file__).resolve().parent.parent
+        ontology_dir = base_dir / settings.ontology_dir
+        summary = load_ontology(client, ontology_dir, settings.ontology_version)
+        # Refresh in-memory graph after seeding
+        _get_graph.cache_clear()
+        _get_graph()
+        return {"status": "seeded", "ontology_version": settings.ontology_version, **summary}
 
     return router
 

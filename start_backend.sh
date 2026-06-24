@@ -17,7 +17,12 @@ if [[ ! -f "$SCRIPT_DIR/.env" ]]; then
 fi
 
 echo "Starting Supply Chain Causal GraphRAG backend on http://localhost:9050"
-echo "  Docs: http://localhost:9050/docs"
+echo "  Docs:          http://localhost:9050/docs"
+echo "  Neo4j health:  http://localhost:9050/v1/graph/neo4j-health  (set GRAPH_BACKEND=neo4j)"
+echo "  Graph refresh: POST http://localhost:9050/v1/graph/refresh"
+echo "  Seed Neo4j:    POST http://localhost:9050/v1/graph/seed-neo4j"
+echo ""
+echo "  Graph backend: ${GRAPH_BACKEND:-networkx}  (override via GRAPH_BACKEND=neo4j in .env)"
 echo ""
 
 export PYTHONPATH="$SCRIPT_DIR"

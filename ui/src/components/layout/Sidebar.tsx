@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 const NAV = [
   { href: "/dashboard", label: "Dashboard",    icon: LayoutDashboard },
   { href: "/rca",       label: "RCA Workspace", icon: Search },
-  { href: "/graph",     label: "Graph Explorer", icon: GitFork },
+  { href: "/graph",     label: "Causal Map",     icon: GitFork },
   { href: "/settings",  label: "Settings",       icon: Settings },
 ];
 

@@ -1,0 +1,19 @@
+version: "2.0.0"
+last_updated: "2026-06-18"
+node_count: 52
+edge_count: 47
+ontology_standard: SCOR-DS/GS1-aligned
+
+breaking_changes_from_1x:
+  - "IntermediateFactor label is supplemented by CausalMediator in Neo4j (both exist)"
+  - "New edge properties: ate_estimate, ate_ci_lower, ate_ci_upper, valid_from, valid_to, provenance, is_validated, applicable_kpis, applicable_grains"
+  - "New node properties: domain, rca_relevance, lead_time_days, is_backup, tier"
+  - "4 new KPIs added: otifd, days_of_supply, perfect_order_rate, supplier_otd"
+  - "7 new CausalDrivers: port_congestion, customs_delay, component_shortage, carrier_capacity_constraint, warehouse_capacity_breach, quality_rejection, promotion_execution_failure"
+  - "4 new Interventions: activate_alternate_supplier, air_freight_escalation, port_diversion, adjust_replenishment_frequency"
+
+migration_notes: >
+  All v1.0 node IDs are preserved unchanged.
+  New nodes are additive — existing queries continue to work.
+  Neo4j: re-run graph_loader/neo4j_loader.py to apply MERGE upserts.
+  NetworkX: nodes.yaml is backwards compatible; existing tests pass.

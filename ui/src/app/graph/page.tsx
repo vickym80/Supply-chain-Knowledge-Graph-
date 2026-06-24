@@ -10,7 +10,7 @@ import { LoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { cn } from "@/lib/utils";
 import type { GraphEdge, GraphNode } from "@/lib/types";
 import type { Node } from "reactflow";
-import { Tag } from "lucide-react";
+import { Tag, MousePointerClick, Network, TrendingDown, Zap } from "lucide-react";
 
 const ALL_CATEGORIES = new Set([
   "KPI",
@@ -24,8 +24,6 @@ const ALL_CATEGORIES = new Set([
 ]);
 
 // ── Client-side causal path finding ──────────────────────────────────────────
-// BFS/DFS from selectedNodeId following outgoing edges until a KPI node is hit.
-// Returns up to 6 paths ranked by geometric mean of edge confidences.
 
 function findPathsToKPI(
   startId: string,
@@ -35,7 +33,7 @@ function findPathsToKPI(
   const kpiIds = new Set(
     nodes.filter((n) => n.category === "KPI").map((n) => n.id),
   );
-  if (kpiIds.has(startId)) return []; // selected IS a KPI
+  if (kpiIds.has(startId)) return [];
 
   const adj = new Map<string, Array<{ target: string; confidence: number }>>();
   edges.forEach((e) => {
@@ -50,10 +48,7 @@ function findPathsToKPI(
     if (results.length >= 6 || path.length > 6) return;
     if (kpiIds.has(current) && path.length > 1) {
       const score = confs.length
-        ? Math.pow(
-            confs.reduce((a, b) => a * b, 1),
-            1 / confs.length,
-          )
+        ? Math.pow(confs.reduce((a, b) => a * b, 1), 1 / confs.length)
         : 0;
       results.push({ nodes: [...path], score });
       return;
@@ -85,7 +80,6 @@ export default function GraphPage() {
   );
   const [showEdgeLabels, setShowEdgeLabels] = useState(false);
 
-  // Derive selected node object
   const selectedNode: GraphNode | null = useMemo(
     () =>
       selectedNodeId
@@ -94,13 +88,11 @@ export default function GraphPage() {
     [selectedNodeId, rawNodes],
   );
 
-  // Compute causal paths from selected node to any KPI node
   const causalPaths = useMemo(() => {
     if (!selectedNodeId || !rawEdges.length || !rawNodes.length) return [];
     return findPathsToKPI(selectedNodeId, rawEdges, rawNodes);
   }, [selectedNodeId, rawEdges, rawNodes]);
 
-  // Category counts for the sidebar
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     rawNodes.forEach((n) => {
@@ -109,15 +101,35 @@ export default function GraphPage() {
     return counts;
   }, [rawNodes]);
 
-  // Filtered nodes based on active categories + search
+  // Key stats shown in the page header for planners
+  const headerStats = useMemo(() => [
+    {
+      label: "Root Cause Factors",
+      value: categoryCounts["CausalDriver"] ?? 0,
+      color: "#f97316",
+      icon: TrendingDown,
+    },
+    {
+      label: "Business Metrics",
+      value: categoryCounts["KPI"] ?? 0,
+      color: "#3b82f6",
+      icon: Network,
+    },
+    {
+      label: "Recommended Actions",
+      value: categoryCounts["Intervention"] ?? 0,
+      color: "#16a34a",
+      icon: Zap,
+    },
+  ], [categoryCounts]);
+
   const filteredNodes = useMemo(
     () =>
       flowNodes.filter((n) => {
         const data = n.data as { category: string; label: string };
         return (
           enabledCategories.has(data.category) &&
-          (!search ||
-            data.label.toLowerCase().includes(search.toLowerCase()))
+          (!search || data.label.toLowerCase().includes(search.toLowerCase()))
         );
       }),
     [flowNodes, search, enabledCategories],
@@ -131,13 +143,10 @@ export default function GraphPage() {
   const filteredEdges = useMemo(
     () =>
       flowEdges.filter(
-        (e) =>
-          filteredNodeIds.has(e.source) && filteredNodeIds.has(e.target),
+        (e) => filteredNodeIds.has(e.source) && filteredNodeIds.has(e.target),
       ),
     [flowEdges, filteredNodeIds],
   );
-
-  // ── Handlers ───────────────────────────────────────────────────────────────
 
   function handleCategoryToggle(category: string, enabled: boolean) {
     setEnabledCategories((prev) => {
@@ -148,7 +157,6 @@ export default function GraphPage() {
   }
 
   function handleNodeClick(node: Node) {
-    // Toggle selection; always clear any path highlight on node change
     setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
     setHighlightedPath(null);
   }
@@ -163,7 +171,6 @@ export default function GraphPage() {
       setHighlightedPath(null);
       return;
     }
-    // Toggle: clicking the same path again clears it
     setHighlightedPath((prev) => {
       if (
         prev &&
@@ -176,12 +183,15 @@ export default function GraphPage() {
     });
   }
 
-  // ── Render ─────────────────────────────────────────────────────────────────
-
   if (isLoading) {
     return (
-      <div className="h-[calc(100vh-8rem)] rounded-xl border border-gray-200 bg-white p-8">
-        <LoadingSkeleton lines={12} />
+      <div className="space-y-4">
+        <div className="h-20 rounded-xl border border-gray-100 bg-white p-5">
+          <LoadingSkeleton lines={2} />
+        </div>
+        <div className="h-[calc(100vh-14rem)] rounded-xl border border-gray-200 bg-white p-8">
+          <LoadingSkeleton lines={10} />
+        </div>
       </div>
     );
   }
@@ -189,82 +199,127 @@ export default function GraphPage() {
   if (isError) {
     return (
       <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
-        Failed to load graph. Make sure the API server is running on port 9050.
+        Failed to load the causal map. Make sure the API server is running on port 9050.
       </div>
     );
   }
 
   return (
-    <div className="h-[calc(100vh-8rem)] rounded-xl border border-gray-200 bg-white overflow-hidden flex flex-col">
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5 shrink-0">
-        <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold text-gray-800">
-            Ontology Graph
-          </h2>
-          <span className="text-[11px] text-gray-400">
-            {filteredNodes.length} nodes · {filteredEdges.length} edges
-          </span>
-          {highlightedPath && (
-            <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-[10px] font-medium text-sky-700 border border-sky-200">
-              Tracing path · {highlightedPath.length} nodes
-            </span>
-          )}
+    <div className="flex flex-col gap-3 h-[calc(100vh-5rem)]">
+
+      {/* ── Page header: persona-oriented title + stat chips ─────────── */}
+      <div className="rounded-xl border border-gray-100 bg-white px-5 py-3.5 flex items-center justify-between shrink-0">
+        <div>
+          <h1 className="text-sm font-semibold text-gray-900">Causal Knowledge Map</h1>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Explore how supply chain factors connect and drive business metrics. Click any node to trace its impact.
+          </p>
         </div>
-        <button
-          onClick={() => setShowEdgeLabels((v) => !v)}
-          className={cn(
-            "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
-            showEdgeLabels
-              ? "border-blue-200 bg-blue-50 text-blue-700"
-              : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
-          )}
-        >
-          <Tag className="h-3.5 w-3.5" />
-          Edge Labels
-        </button>
+        <div className="flex items-center gap-4">
+          {headerStats.map((stat) => (
+            <div key={stat.label} className="flex items-center gap-2 text-right">
+              <div
+                className="h-7 w-7 rounded-lg flex items-center justify-center shrink-0"
+                style={{ backgroundColor: `${stat.color}15` }}
+              >
+                <stat.icon className="h-3.5 w-3.5" style={{ color: stat.color }} />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-gray-900 leading-none">{stat.value}</p>
+                <p className="text-[9px] text-gray-400 leading-tight mt-0.5">{stat.label}</p>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
-      {/* ── Body: filter | graph | drawer ──────────────────────────────────── */}
-      <div className="flex flex-1 min-h-0">
-        {/* Left: filter sidebar */}
-        <div className="w-52 shrink-0 border-r border-gray-100 overflow-hidden">
-          <GraphFilter
-            search={search}
-            onSearch={setSearch}
-            onCategoryToggle={handleCategoryToggle}
-            enabledCategories={enabledCategories}
-            categoryCounts={categoryCounts}
-          />
+      {/* ── Main graph area ──────────────────────────────────────────────── */}
+      <div className="flex-1 min-h-0 rounded-xl border border-gray-200 bg-white overflow-hidden flex flex-col">
+        {/* Toolbar */}
+        <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2 shrink-0">
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-gray-400">
+              {filteredNodes.length} nodes · {filteredEdges.length} connections
+            </span>
+            {highlightedPath && (
+              <span className="flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-[10px] font-medium text-sky-700 border border-sky-200">
+                Tracing path · {highlightedPath.length} nodes
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {!selectedNodeId && (
+              <span className="flex items-center gap-1 text-[10px] text-gray-400">
+                <MousePointerClick className="h-3 w-3" />
+                Click a node to explore
+              </span>
+            )}
+            <button
+              onClick={() => setShowEdgeLabels((v) => !v)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                showEdgeLabels
+                  ? "border-blue-200 bg-blue-50 text-blue-700"
+                  : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
+              )}
+            >
+              <Tag className="h-3.5 w-3.5" />
+              Show Relation Labels
+            </button>
+          </div>
         </div>
 
-        {/* Center: graph canvas */}
-        <div className="flex-1 min-w-0">
-          <OntologyGraph
-            initialNodes={filteredNodes}
-            initialEdges={filteredEdges}
-            onNodeClick={handleNodeClick}
-            onPaneClick={handlePaneClick}
-            showEdgeLabels={showEdgeLabels}
-            highlightedPath={highlightedPath}
-          />
-        </div>
+        {/* Body: filter | graph | drawer */}
+        <div className="flex flex-1 min-h-0">
+          {/* Left: filter sidebar */}
+          <div className="w-56 shrink-0 border-r border-gray-100 overflow-hidden">
+            <GraphFilter
+              search={search}
+              onSearch={setSearch}
+              onCategoryToggle={handleCategoryToggle}
+              enabledCategories={enabledCategories}
+              categoryCounts={categoryCounts}
+            />
+          </div>
 
-        {/* Right: node detail drawer — only when a node is selected */}
-        {selectedNode && (
-          <NodeDetailDrawer
-            node={selectedNode}
-            rawEdges={rawEdges}
-            rawNodes={rawNodes}
-            causalPaths={causalPaths}
-            highlightedPath={highlightedPath}
-            onPathSelect={handlePathSelect}
-            onClose={() => {
-              setSelectedNodeId(null);
-              setHighlightedPath(null);
-            }}
-          />
-        )}
+          {/* Center: graph canvas */}
+          <div className="flex-1 min-w-0 relative">
+            <OntologyGraph
+              initialNodes={filteredNodes}
+              initialEdges={filteredEdges}
+              onNodeClick={handleNodeClick}
+              onPaneClick={handlePaneClick}
+              showEdgeLabels={showEdgeLabels}
+              highlightedPath={highlightedPath}
+            />
+
+            {/* Empty-state overlay — shown when nothing selected and no highlight */}
+            {!selectedNodeId && !highlightedPath && rawNodes.length > 0 && (
+              <div className="absolute bottom-16 left-1/2 -translate-x-1/2 pointer-events-none">
+                <div className="flex items-center gap-2 rounded-full bg-white/90 border border-gray-200 shadow-sm px-4 py-2 text-xs text-gray-500 backdrop-blur-sm">
+                  <MousePointerClick className="h-3.5 w-3.5 text-orange-400 shrink-0" />
+                  Click an orange <strong className="text-orange-500">Root Cause Factor</strong> to trace its impact on business metrics
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right: node detail drawer */}
+          {selectedNode && (
+            <NodeDetailDrawer
+              node={selectedNode}
+              rawEdges={rawEdges}
+              rawNodes={rawNodes}
+              causalPaths={causalPaths}
+              highlightedPath={highlightedPath}
+              onPathSelect={handlePathSelect}
+              onClose={() => {
+                setSelectedNodeId(null);
+                setHighlightedPath(null);
+              }}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

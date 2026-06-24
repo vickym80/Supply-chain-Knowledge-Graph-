@@ -1,0 +1,16 @@
+---
+# Validation rules for the ontology.
+# These rules are not executable by themselves but can be interpreted by
+# validation scripts to ensure the ontology is consistent.
+
+rules:
+  - id: driver_must_have_intervention
+    description: Every CausalDriver must map to at least one intervention in intervention_mapping.yaml.
+  - id: kpi_must_define_gold_table
+    description: Every KPI definition must include a gold_table and outcome_column.
+  - id: feature_must_define_source
+    description: Every feature in feature_mapping.yaml must specify a gold_table and column.
+  - id: driver_must_have_feature
+    description: Every CausalDriver in nodes.yaml must list at least one feature id in its properties.
+  - id: node_id_unique
+    description: Node identifiers must be unique across the ontology.

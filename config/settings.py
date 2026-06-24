@@ -33,6 +33,14 @@ class Settings(BaseSettings):
     anthropic_api_key: Optional[SecretStr] = None
     anthropic_model: str = "claude-sonnet-4-6"
 
+    # ── Graph backend ─────────────────────────────────────────────────────────
+    # "networkx" reads from local YAML files (default, no Neo4j required).
+    # "neo4j" fetches the live graph from Neo4j on startup.
+    graph_backend: Literal["networkx", "neo4j"] = "networkx"
+    # When True and graph_backend=neo4j, upsert the YAML ontology into Neo4j
+    # on every service startup. Set False after the first seed to save time.
+    neo4j_seed_on_startup: bool = False
+
     # ── Neo4j ─────────────────────────────────────────────────────────────────
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"

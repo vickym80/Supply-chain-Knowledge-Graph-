@@ -43,6 +43,21 @@ interface EdgeData {
   showLabels?: boolean;
 }
 
+// ── Planner-friendly category display names (canvas nodes) ────────────────────
+
+const FRIENDLY_CATEGORY: Record<string, string> = {
+  KPI: "Business Metric",
+  CausalDriver: "Root Cause",
+  Intervention: "Action",
+  IntermediateFactor: "Chain Step",
+  Supplier: "Supplier",
+  DistributionCenter: "DC",
+  SKU: "SKU",
+  GoldTable: "Data Source",
+  Risk: "Risk Factor",
+  Logistics: "Logistics",
+};
+
 // ── Custom Node ───────────────────────────────────────────────────────────────
 
 function CustomNode({ data, selected }: NodeProps<CustomNodeData>) {
@@ -72,19 +87,19 @@ function CustomNode({ data, selected }: NodeProps<CustomNodeData>) {
         opacity: data.dimmed ? 0.12 : 1,
         transition: "opacity 0.18s ease, box-shadow 0.15s ease",
       }}
-      className="rounded-lg border-2 px-3 py-2 text-xs font-medium w-36 text-center cursor-pointer select-none"
+      className="rounded-lg border-2 px-3 py-2 text-xs font-medium w-40 text-center cursor-pointer select-none"
     >
       <p
-        className="text-gray-800 truncate font-semibold text-[11px]"
+        className="text-gray-800 truncate font-semibold text-[11px] leading-tight"
         title={data.label}
       >
         {data.label}
       </p>
       <p
-        className="text-[9px] mt-0.5 truncate font-medium"
-        style={{ color: data.color }}
+        className="text-[9px] mt-0.5 truncate font-semibold uppercase tracking-wide"
+        style={{ color: data.color, opacity: 0.8 }}
       >
-        {data.category}
+        {FRIENDLY_CATEGORY[data.category] ?? data.category}
       </p>
     </div>
   );
