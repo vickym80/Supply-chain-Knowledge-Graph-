@@ -123,3 +123,39 @@
       action_owner: supply_planner
       system_of_record: inventory_management
       estimated_impact_days: 5
+
+- driver_id: customs_delay
+  interventions:
+    - id: expedite_po
+      description: Expedite customs documentation and clearance for held shipments.
+      approval_required: false
+      action_owner: procurement_manager
+      system_of_record: ERP
+      estimated_impact_days: 2
+
+- driver_id: carrier_capacity_constraint
+  interventions:
+    - id: air_freight_escalation
+      description: Escalate to an alternate carrier or mode to bypass the capacity constraint.
+      approval_required: true
+      action_owner: logistics_director
+      system_of_record: TMS
+      estimated_impact_days: 2
+
+- driver_id: warehouse_capacity_breach
+  interventions:
+    - id: rebalance_inventory
+      description: Redistribute stock across DCs to relieve warehouse capacity pressure.
+      approval_required: false
+      action_owner: dc_operations_manager
+      system_of_record: inventory_management
+      estimated_impact_days: 3
+
+- driver_id: quality_rejection
+  interventions:
+    - id: activate_alternate_supplier
+      description: Switch to an approved supplier with a stronger quality record.
+      approval_required: true
+      action_owner: quality_manager
+      system_of_record: quality_management_system
+      estimated_impact_days: 5

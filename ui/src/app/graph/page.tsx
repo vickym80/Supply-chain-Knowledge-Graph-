@@ -1,7 +1,10 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useOntologyGraph } from "@/lib/hooks/useOntologyGraph";
+import { getDriverEvidence, getEvidenceSummary } from "@/lib/api-client";
 import { OntologyGraph } from "@/components/graph/OntologyGraph";
 import { NodeDetailDrawer } from "@/components/graph/NodeDetailDrawer";
 import type { CausalPath } from "@/components/graph/NodeDetailDrawer";
@@ -10,7 +13,11 @@ import { LoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { cn } from "@/lib/utils";
 import type { GraphEdge, GraphNode } from "@/lib/types";
 import type { Node } from "reactflow";
-import { Tag } from "lucide-react";
+import { Tag, Microscope, RotateCcw } from "lucide-react";
+
+// Categories whose nodes can carry EVIDENCES relationships from mock
+// instance data — the only ones Investigation Surface mode decorates.
+const EVIDENCE_ELIGIBLE_CATEGORIES = new Set(["CausalDriver", "IntermediateFactor"]);
 
 const ALL_CATEGORIES = new Set([
   "KPI",
@@ -76,6 +83,8 @@ function findPathsToKPI(
 export default function GraphPage() {
   const { flowNodes, flowEdges, rawNodes, rawEdges, isLoading, isError } =
     useOntologyGraph();
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [highlightedPath, setHighlightedPath] = useState<string[] | null>(null);
@@ -84,6 +93,27 @@ export default function GraphPage() {
     new Set(ALL_CATEGORIES),
   );
   const [showEdgeLabels, setShowEdgeLabels] = useState(false);
+  const [investigationMode, setInvestigationMode] = useState(false);
+
+  // Deep-link entry from an RCA result: /graph?path=id1,id2,id3&kpi=...
+  // Force every category on so no filter can hide a node the path needs,
+  // then highlight it and auto-enter Investigation Surface mode.
+  useEffect(() => {
+    const pathParam = searchParams.get("path");
+    if (!pathParam) return;
+    setEnabledCategories(new Set(ALL_CATEGORIES));
+    setHighlightedPath(pathParam.split(","));
+    setInvestigationMode(true);
+  }, [searchParams]);
+
+  // Evidence-record counts per driver — only fetched in Investigation
+  // Surface mode, so the default ontology-audit view costs nothing extra.
+  const { data: evidenceSummary } = useQuery({
+    queryKey: ["evidence-summary"],
+    queryFn: getEvidenceSummary,
+    enabled: investigationMode,
+    staleTime: 5 * 60 * 1000,
+  });
 
   // Derive selected node object
   const selectedNode: GraphNode | null = useMemo(
@@ -93,6 +123,17 @@ export default function GraphPage() {
         : null,
     [selectedNodeId, rawNodes],
   );
+
+  // Dated evidence for the selected node, when it's an evidence-eligible
+  // category and Investigation Surface mode is on.
+  const { data: selectedNodeEvidence } = useQuery({
+    queryKey: ["driver-evidence", selectedNodeId],
+    queryFn: () => getDriverEvidence(selectedNodeId as string),
+    enabled:
+      investigationMode &&
+      !!selectedNodeId &&
+      EVIDENCE_ELIGIBLE_CATEGORIES.has(selectedNode?.category ?? ""),
+  });
 
   // Compute causal paths from selected node to any KPI node
   const causalPaths = useMemo(() => {
@@ -137,6 +178,29 @@ export default function GraphPage() {
     [flowEdges, filteredNodeIds],
   );
 
+  // Decorate with live evidence counts only in Investigation Surface mode —
+  // the plain ontology-audit view (investigationMode === false) is untouched.
+  // Evidence-eligible nodes with no matching summary entry get an explicit
+  // 0 badge (surfaces "purely theoretical, no supporting data" links); other
+  // categories (KPI/SKU/etc.) never carry EVIDENCES edges, so they're left
+  // undecorated rather than badged with a meaningless 0.
+  const canvasNodes = useMemo(() => {
+    if (!investigationMode || !evidenceSummary) return filteredNodes;
+    return filteredNodes.map((n) => {
+      const data = n.data as { category: string };
+      if (!EVIDENCE_ELIGIBLE_CATEGORIES.has(data.category)) return n;
+      const evidence = evidenceSummary[n.id];
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          evidenceCount: evidence?.count ?? 0,
+          evidenceDate: evidence?.latest_date ?? null,
+        },
+      };
+    });
+  }, [filteredNodes, investigationMode, evidenceSummary]);
+
   // ── Handlers ───────────────────────────────────────────────────────────────
 
   function handleCategoryToggle(category: string, enabled: boolean) {
@@ -156,6 +220,19 @@ export default function GraphPage() {
   function handlePaneClick() {
     setSelectedNodeId(null);
     setHighlightedPath(null);
+  }
+
+  function handleEnterInvestigationMode() {
+    setInvestigationMode(true);
+  }
+
+  function handleReset() {
+    setInvestigationMode(false);
+    setHighlightedPath(null);
+    setSelectedNodeId(null);
+    setEnabledCategories(new Set(ALL_CATEGORIES));
+    setSearch("");
+    router.replace("/graph");
   }
 
   function handlePathSelect(path: string[] | null) {
@@ -210,19 +287,53 @@ export default function GraphPage() {
               Tracing path · {highlightedPath.length} nodes
             </span>
           )}
-        </div>
-        <button
-          onClick={() => setShowEdgeLabels((v) => !v)}
-          className={cn(
-            "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
-            showEdgeLabels
-              ? "border-blue-200 bg-blue-50 text-blue-700"
-              : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
+          {investigationMode && (
+            <span className="flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[10px] font-medium text-violet-700 border border-violet-200">
+              <Microscope className="h-3 w-3" />
+              Investigation Surface
+            </span>
           )}
-        >
-          <Tag className="h-3.5 w-3.5" />
-          Edge Labels
-        </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleEnterInvestigationMode}
+            disabled={investigationMode}
+            className={cn(
+              "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+              investigationMode
+                ? "border-gray-100 bg-gray-50 text-gray-300 cursor-not-allowed"
+                : "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100",
+            )}
+          >
+            <Microscope className="h-3.5 w-3.5" />
+            Investigation Surface
+          </button>
+          <button
+            onClick={handleReset}
+            disabled={!investigationMode && !highlightedPath}
+            className={cn(
+              "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+              !investigationMode && !highlightedPath
+                ? "border-gray-100 bg-gray-50 text-gray-300 cursor-not-allowed"
+                : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
+            )}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
+          <button
+            onClick={() => setShowEdgeLabels((v) => !v)}
+            className={cn(
+              "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+              showEdgeLabels
+                ? "border-blue-200 bg-blue-50 text-blue-700"
+                : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
+            )}
+          >
+            <Tag className="h-3.5 w-3.5" />
+            Edge Labels
+          </button>
+        </div>
       </div>
 
       {/* ── Body: filter | graph | drawer ──────────────────────────────────── */}
@@ -241,7 +352,7 @@ export default function GraphPage() {
         {/* Center: graph canvas */}
         <div className="flex-1 min-w-0">
           <OntologyGraph
-            initialNodes={filteredNodes}
+            initialNodes={canvasNodes}
             initialEdges={filteredEdges}
             onNodeClick={handleNodeClick}
             onPaneClick={handlePaneClick}
@@ -259,6 +370,7 @@ export default function GraphPage() {
             causalPaths={causalPaths}
             highlightedPath={highlightedPath}
             onPathSelect={handlePathSelect}
+            evidence={investigationMode ? selectedNodeEvidence : undefined}
             onClose={() => {
               setSelectedNodeId(null);
               setHighlightedPath(null);

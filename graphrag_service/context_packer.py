@@ -129,7 +129,7 @@ class OntologyMappings:
         return self.intervention_details.get(intervention_id, {})
 
 
-def _derive_confounders(
+def derive_confounders(
     path: list[str],
     G: nx.DiGraph,
     treatment_driver: str,
@@ -202,7 +202,7 @@ def pack_path(
     candidate_treatments = mappings.features_for_driver(treatment_driver)
 
     # Confounders: upstream siblings not on the main path
-    candidate_confounders = _derive_confounders(path, graph, treatment_driver)
+    candidate_confounders = derive_confounders(path, graph, treatment_driver)
 
     # Required features: union across all driver/mediator nodes
     required_features: list[str] = []

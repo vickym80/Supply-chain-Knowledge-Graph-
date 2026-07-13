@@ -36,7 +36,8 @@ class MetricEvidence(BaseModel):
 
 class CausalEffect(BaseModel):
     estimate: float
-    p_value: float
+    p_value: Optional[float]
+    p_value_available: bool = True
     confidence_interval: List[float]
 
 
@@ -47,6 +48,7 @@ class RCARootCause(BaseModel):
     metric_evidence: List[MetricEvidence]
     causal_effect: Optional[CausalEffect] = None
     recommended_actions: List[str]
+    data_source_degraded: bool = False
 
 
 class RCAOutput(BaseModel):

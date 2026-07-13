@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     neo4j_database: str = "neo4j"
     neo4j_max_pool_size: int = 50
 
+    # ── NL2Cypher schema introspection ───────────────────────────────────────
+    schema_cache_ttl_seconds: int = 900
+    schema_enum_max_cardinality: int = 10
+
     # ── Redis ─────────────────────────────────────────────────────────────────
     redis_url: str = "redis://localhost:6379"
     redis_feature_ttl_seconds: int = 900
@@ -56,6 +60,12 @@ class Settings(BaseSettings):
     databricks_catalog: str = "supply_chain"
     databricks_schema: str = "gold"
 
+    # When Databricks is configured but a fetch fails: "synthetic_fallback"
+    # silently degrades to synthetic data (fine for dev/demo, dangerous in
+    # production since it can mask a real outage); "raise" propagates the
+    # failure instead. Production .env should set this to "raise".
+    feature_data_fail_mode: Literal["synthetic_fallback", "raise"] = "synthetic_fallback"
+
     # ── Security ──────────────────────────────────────────────────────────────
     secret_key: SecretStr = SecretStr("change-me-to-a-random-secret-at-least-32-chars")
     algorithm: str = "HS256"
@@ -67,6 +77,11 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     ontology_dir: str = "ontology"
     ontology_version: str = "2.0.0"
+
+    # ── Scheduler ─────────────────────────────────────────────────────────────
+    scheduler_enabled: bool = True
+    graph_sync_interval_minutes: int = 15  # matches redis_feature_ttl_seconds cadence
+    ate_reestimation_cron: str = "0 3 * * 0"  # weekly, Sunday 03:00 — see rca_agent/batch_reestimation.py
 
     @field_validator("allowed_origins", mode="before")
     @classmethod

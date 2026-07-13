@@ -83,49 +83,28 @@ class Neo4jClient:
             session.execute_write(_tx)
 
     def create_schema_constraints(self) -> None:
-        """Create uniqueness constraints and full-text indexes (idempotent)."""
-        ddl: list[tuple[str, dict[str, Any]]] = [
-            (
-                "CREATE CONSTRAINT node_id_unique IF NOT EXISTS "
-                "FOR (n:OntologyNode) REQUIRE n.id IS UNIQUE",
-                {},
-            ),
-            (
-                "CREATE INDEX kpi_id_idx IF NOT EXISTS "
-                "FOR (k:KPI) ON (k.id)",
-                {},
-            ),
-            (
-                "CREATE INDEX driver_id_idx IF NOT EXISTS "
-                "FOR (d:CausalDriver) ON (d.id)",
-                {},
-            ),
-            (
-                "CREATE INDEX supplier_id_idx IF NOT EXISTS "
-                "FOR (s:Supplier) ON (s.id)",
-                {},
-            ),
-            (
-                "CREATE INDEX sku_id_idx IF NOT EXISTS "
-                "FOR (s:SKU) ON (s.id)",
-                {},
-            ),
-        ]
-        for cypher, params in ddl:
+        """Create uniqueness constraints and indexes (idempotent).
+
+        Statements are sourced from `cypher_generator.render_constraints_script()`
+        — the same text committed to `cypher/00_constraints.cypher` — so the
+        reviewable script and what actually executes at runtime never diverge.
+        """
+        from .cypher_generator import render_constraints_script
+
+        script = render_constraints_script()
+        statements: list[str] = []
+        for raw_statement in script.split(";"):
+            cypher = "\n".join(
+                line for line in raw_statement.splitlines() if not line.strip().startswith("//")
+            ).strip()
+            if cypher:
+                statements.append(cypher)
+
+        for cypher in statements:
             try:
-                self.run_write(cypher, params)
+                self.run_write(cypher, {})
             except Exception as exc:  # noqa: BLE001
                 logger.warning("DDL statement skipped (may already exist): %s — %s", cypher[:60], exc)
-
-        # Full-text index requires separate syntax
-        fts = (
-            "CREATE FULLTEXT INDEX entity_name_fts IF NOT EXISTS "
-            "FOR (n:OntologyNode) ON EACH [n.name, n.description]"
-        )
-        try:
-            self.run_write(fts, {})
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Full-text index creation skipped: %s", exc)
 
         logger.info("Neo4j schema constraints and indexes created")
 

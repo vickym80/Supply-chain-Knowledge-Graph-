@@ -10,6 +10,7 @@ import ReactFlow, {
   useNodesState,
   useEdgesState,
   useReactFlow,
+  useStore,
   ReactFlowProvider,
   EdgeTypes,
   BaseEdge,
@@ -17,11 +18,31 @@ import ReactFlow, {
   getBezierPath,
   EdgeLabelRenderer,
   NodeProps,
+  Handle,
   Position,
 } from "reactflow";
 import "reactflow/dist/style.css";
 import { useEffect, useRef, useCallback, useState } from "react";
-import dagre from "dagre";
+import {
+  forceSimulation,
+  forceManyBody,
+  forceLink,
+  forceCollide,
+  forceCenter,
+  SimulationNodeDatum,
+} from "d3-force";
+
+// Neo4j-Browser-style circular nodes: every node shares this diameter, so
+// both the force layout's collision radius and the floating-edge boundary
+// math below can rely on a single constant instead of per-node dimensions.
+const NODE_DIAMETER = 72;
+
+const HIDDEN_HANDLE_STYLE: React.CSSProperties = {
+  opacity: 0,
+  pointerEvents: "none",
+  width: 1,
+  height: 1,
+};
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -33,6 +54,9 @@ interface CustomNodeData {
   dimmed?: boolean;
   highlighted?: boolean;
   inPath?: boolean;
+  // Only populated by graph/page.tsx when Investigation Surface mode is on.
+  evidenceCount?: number;
+  evidenceDate?: string | null;
 }
 
 interface EdgeData {
@@ -43,75 +67,115 @@ interface EdgeData {
   showLabels?: boolean;
 }
 
-// ── Custom Node ───────────────────────────────────────────────────────────────
+// ── Custom Node (Neo4j-style circle) ────────────────────────────────────────────
 
 function CustomNode({ data, selected }: NodeProps<CustomNodeData>) {
-  let borderColor = data.color;
   let boxShadow: string | undefined;
+  let scale = 1;
 
   if (data.inPath) {
-    borderColor = "#0ea5e9";
-    boxShadow = "0 0 0 2px #0ea5e9, 0 0 14px #0ea5e935";
+    // Deliberately much stronger than plain selection/neighbor highlight —
+    // this is the "prominent RCA-relevant node" treatment, only ever set
+    // when arriving via the RCA page's "View in Graph Explorer" link.
+    boxShadow = "0 0 0 4px #0ea5e9, 0 0 28px 6px #0ea5e970";
+    scale = 1.18;
   } else if (selected) {
-    boxShadow = `0 0 0 2px ${data.color}, 0 0 16px ${data.color}30`;
+    boxShadow = `0 0 0 3px ${data.color}, 0 0 18px ${data.color}40`;
   } else if (data.highlighted) {
-    boxShadow = `0 0 0 1.5px ${data.color}90`;
+    boxShadow = `0 0 0 2px ${data.color}b0`;
   }
 
   return (
     <div
-      title={data.description || undefined}
+      title={`${data.category}: ${data.label}${data.description ? ` — ${data.description}` : ""}`}
       style={{
-        borderColor,
-        backgroundColor: data.inPath
-          ? `${data.color}20`
-          : selected
-            ? `${data.color}28`
-            : `${data.color}12`,
+        width: NODE_DIAMETER,
+        height: NODE_DIAMETER,
+        backgroundColor: data.color,
         boxShadow,
-        opacity: data.dimmed ? 0.12 : 1,
-        transition: "opacity 0.18s ease, box-shadow 0.15s ease",
+        opacity: data.dimmed ? 0.06 : 1,
+        transform: `scale(${scale})`,
+        transition: "opacity 0.18s ease, box-shadow 0.15s ease, transform 0.2s ease",
       }}
-      className="rounded-lg border-2 px-3 py-2 text-xs font-medium w-36 text-center cursor-pointer select-none"
+      className="relative rounded-full flex items-center justify-center text-center cursor-pointer select-none"
     >
-      <p
-        className="text-gray-800 truncate font-semibold text-[11px]"
-        title={data.label}
-      >
+      {/* Hidden handles — required by React Flow for connection validity,
+          not used for edge geometry (see CausalEdge's floating-edge math). */}
+      <Handle type="target" position={Position.Top} style={HIDDEN_HANDLE_STYLE} isConnectable={false} />
+      <Handle type="source" position={Position.Bottom} style={HIDDEN_HANDLE_STYLE} isConnectable={false} />
+
+      {data.evidenceCount !== undefined && (
+        <span
+          title={
+            data.evidenceCount > 0
+              ? `${data.evidenceCount} evidence record${data.evidenceCount === 1 ? "" : "s"}${data.evidenceDate ? ` · latest ${data.evidenceDate}` : ""}`
+              : "No supporting evidence records — theoretical link only"
+          }
+          className={`absolute -top-1.5 -right-1.5 rounded-full px-1.5 py-0.5 text-[8px] font-bold shadow-sm border z-10 ${
+            data.evidenceCount > 0
+              ? "bg-violet-600 text-white border-violet-700"
+              : "bg-white text-gray-300 border-gray-200"
+          }`}
+        >
+          {data.evidenceCount > 0 ? data.evidenceCount : "0"}
+        </span>
+      )}
+      <p className="text-white font-semibold text-[9px] leading-tight line-clamp-2 px-1.5 drop-shadow-sm">
         {data.label}
-      </p>
-      <p
-        className="text-[9px] mt-0.5 truncate font-medium"
-        style={{ color: data.color }}
-      >
-        {data.category}
       </p>
     </div>
   );
 }
 
-// ── Custom Edge ───────────────────────────────────────────────────────────────
+// ── Custom Edge (floating — connects at circle boundaries, Neo4j-style) ────────
 
 function CausalEdge({
   id,
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
+  source,
+  target,
   data,
   markerEnd,
   style,
 }: EdgeProps<EdgeData>) {
   const [hovered, setHovered] = useState(false);
+
+  const sourceNode = useStore(
+    useCallback((s) => s.nodeInternals.get(source), [source]),
+  );
+  const targetNode = useStore(
+    useCallback((s) => s.nodeInternals.get(target), [target]),
+  );
+
+  if (!sourceNode?.positionAbsolute || !targetNode?.positionAbsolute) return null;
+
+  const r = NODE_DIAMETER / 2;
+  const c1 = {
+    x: sourceNode.positionAbsolute.x + r,
+    y: sourceNode.positionAbsolute.y + r,
+  };
+  const c2 = {
+    x: targetNode.positionAbsolute.x + r,
+    y: targetNode.positionAbsolute.y + r,
+  };
+  const dx = c2.x - c1.x;
+  const dy = c2.y - c1.y;
+  const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+
+  // Boundary point on each circle facing the other node — the essence of
+  // a "floating edge": since both circles share the same radius, this is
+  // just a point projected along the line between the two centers.
+  const sourceX = c1.x + ux * r;
+  const sourceY = c1.y + uy * r;
+  const targetX = c2.x - ux * r;
+  const targetY = c2.y - uy * r;
+
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
-    sourcePosition,
     targetX,
     targetY,
-    targetPosition,
   });
 
   const showTooltip = hovered || data?.showLabels;
@@ -174,27 +238,43 @@ function CausalEdge({
 const NODE_TYPES: NodeTypes = { custom: CustomNode as never };
 const EDGE_TYPES: EdgeTypes = { causal: CausalEdge as never };
 
-// ── Dagre layout (LR direction, Left/Right handles) ───────────────────────────
+// ── Force-directed layout (Neo4j-Browser-style organic clustering) ─────────────
 
-function applyDagreLayout(nodes: Node[], edges: Edge[]): Node[] {
-  const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: "LR", nodesep: 55, ranksep: 130, marginx: 30, marginy: 30 });
-  g.setDefaultEdgeLabel(() => ({}));
-  nodes.forEach((n) => g.setNode(n.id, { width: 144, height: 56 }));
-  edges.forEach((e) => {
-    if (g.hasNode(e.source) && g.hasNode(e.target))
-      g.setEdge(e.source, e.target);
-  });
-  dagre.layout(g);
+interface SimNode extends SimulationNodeDatum {
+  id: string;
+}
+
+function applyForceLayout(nodes: Node[], edges: Edge[]): Node[] {
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const simNodes: SimNode[] = nodes.map((n) => ({ id: n.id }));
+  const simLinks = edges
+    .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
+    .map((e) => ({ source: e.source, target: e.target }));
+
+  // Run synchronously to convergence rather than an animated live
+  // simulation — a one-shot layout-then-render pass, same pattern the
+  // previous dagre layout used. d3-force's default node initialization
+  // (a deterministic golden-angle spiral when x/y are unset) keeps this
+  // reproducible across reloads for the same node/edge set.
+  const simulation = forceSimulation(simNodes)
+    .force("charge", forceManyBody().strength(-400))
+    .force(
+      "link",
+      forceLink<SimNode, { source: string; target: string }>(simLinks)
+        .id((d) => d.id)
+        .distance(130),
+    )
+    .force("collide", forceCollide(NODE_DIAMETER / 2 + 12))
+    .force("center", forceCenter(0, 0))
+    .stop();
+
+  for (let i = 0; i < 300; i++) simulation.tick();
+
+  const posById = new Map(simNodes.map((n) => [n.id, { x: n.x ?? 0, y: n.y ?? 0 }]));
   return nodes.map((n) => {
-    const pos = g.node(n.id);
+    const pos = posById.get(n.id);
     return pos
-      ? {
-          ...n,
-          position: { x: pos.x - 72, y: pos.y - 28 },
-          sourcePosition: Position.Right,
-          targetPosition: Position.Left,
-        }
+      ? { ...n, position: { x: pos.x - NODE_DIAMETER / 2, y: pos.y - NODE_DIAMETER / 2 } }
       : n;
   });
 }
@@ -243,7 +323,7 @@ function GraphCanvas({
     baseEdgesRef.current = baseEdges;
 
     if (shouldRelayout) {
-      const laid = applyDagreLayout(initialNodes, initialEdges);
+      const laid = applyForceLayout(initialNodes, initialEdges);
       setNodes(
         laid.map((n) => ({
           ...n,
@@ -256,15 +336,23 @@ function GraphCanvas({
       setSelectedNodeId(null);
       setTimeout(() => fitView({ padding: 0.15, duration: 600 }), 100);
     } else {
-      // Filter change: toggle visibility only, preserve positions
+      // Filter change or data-only update (e.g. Investigation Surface
+      // evidence badges): toggle visibility, preserve positions, and merge
+      // in the latest `data` from `initialNodes` — this used to re-copy
+      // each node's stale previous `data`, silently dropping any new
+      // fields (like evidenceCount) the parent attached without changing
+      // the node count.
       setEdges(baseEdges);
       setNodes((prev) => {
-        const visibleIds = new Set(initialNodes.map((n) => n.id));
-        return prev.map((n) => ({
-          ...n,
-          hidden: !visibleIds.has(n.id),
-          data: { ...n.data, dimmed: false, highlighted: false, inPath: false },
-        }));
+        const latestById = new Map(initialNodes.map((n) => [n.id, n]));
+        return prev.map((n) => {
+          const latest = latestById.get(n.id);
+          return {
+            ...n,
+            hidden: !latest,
+            data: { ...(latest?.data ?? n.data), dimmed: false, highlighted: false, inPath: false },
+          };
+        });
       });
     }
   }, [initialNodes, initialEdges]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -285,7 +373,8 @@ function GraphCanvas({
   useEffect(() => {
     const baseMap = new Map(baseEdgesRef.current.map((e) => [e.id, e]));
 
-    // PATH MODE: a specific causal chain is selected from the drawer
+    // PATH MODE: a specific causal chain is selected from the drawer, or
+    // arrived via the RCA page's "View in Graph Explorer" deep link.
     if (highlightedPath && highlightedPath.length > 0) {
       const pathSet = new Set(highlightedPath);
 
@@ -319,11 +408,11 @@ function GraphCanvas({
             style: {
               ...(base?.style ?? e.style),
               stroke: inPath ? "#0ea5e9" : base?.style?.stroke ?? e.style?.stroke,
-              strokeWidth: inPath ? 3 : base?.style?.strokeWidth ?? e.style?.strokeWidth,
+              strokeWidth: inPath ? 4 : base?.style?.strokeWidth ?? e.style?.strokeWidth,
               opacity: inPath ? 1 : 0.05,
             },
             markerEnd: inPath
-              ? { type: "arrowclosed" as never, color: "#0ea5e9", width: 12, height: 12 }
+              ? { type: "arrowclosed" as never, color: "#0ea5e9", width: 14, height: 14 }
               : (base?.markerEnd ?? e.markerEnd),
           };
         }),
@@ -386,7 +475,27 @@ function GraphCanvas({
         };
       }),
     );
-  }, [selectedNodeId, highlightedPath]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Re-run whenever `initialNodes` changes too (not just selection/path):
+    // Effect 1 unconditionally resets dimmed/highlighted/inPath to false on
+    // every data-only update (e.g. Investigation Surface evidence badges
+    // arriving after a path is already highlighted) — this re-derives the
+    // correct highlight state afterward instead of leaving it cleared.
+  }, [selectedNodeId, highlightedPath, initialNodes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Effect 4: zoom to the highlighted path (prominence for RCA deep-links) ─
+  // Deliberately depends only on `highlightedPath` (not `initialNodes`), so
+  // it fires once when a path is highlighted/cleared and doesn't re-zoom on
+  // every unrelated data refresh (e.g. evidence badges loading in).
+
+  useEffect(() => {
+    if (highlightedPath && highlightedPath.length > 0) {
+      fitView({
+        nodes: highlightedPath.map((id) => ({ id })),
+        padding: 0.4,
+        duration: 600,
+      });
+    }
+  }, [highlightedPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 

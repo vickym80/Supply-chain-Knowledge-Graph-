@@ -31,3 +31,12 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# Local/generated artifacts
+*.zip
+*.db
+*.tsbuildinfo
+__pycache__/
+*.pyc
+.venv/
+.env

@@ -1,7 +1,9 @@
 """Integration tests for the FastAPI endpoints.
 
-Uses httpx.AsyncClient against the real app (no network calls, no auth in
-dev mode).  Does NOT require Neo4j — uses the in-memory NetworkX graph.
+Uses httpx.AsyncClient against the real app (no auth in dev mode).
+Neo4j is the app's only graph data source (see `main._get_graph()`), so
+this whole module requires a live, loaded Neo4j instance reachable via
+the `.env` settings — run with `pytest -m neo4j`.
 """
 
 import pytest
@@ -9,6 +11,8 @@ import pytest_asyncio
 import httpx
 
 pytest.importorskip("httpx")
+
+pytestmark = pytest.mark.neo4j
 
 
 @pytest.fixture(scope="module")

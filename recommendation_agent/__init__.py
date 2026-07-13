@@ -1,8 +1,7 @@
 """Recommendation agent package.
 
-This package contains a simple skeleton for recommending interventions based
-on validated root causes.  In the MVP the recommendation logic simply
-fetches interventions defined in the ontology and returns them without
-ranking.  In a real system you would consider feasibility, cost, lead
-time and policy constraints.
+Maps validated root causes to interventions defined in
+``ontology/intervention_mapping.yaml`` and ranks them
+(``recommendation_ranker.py``) on a 4-signal composite: causal evidence,
+estimated impact, feasibility, and lead time.
 """

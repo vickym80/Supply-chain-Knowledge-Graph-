@@ -13,6 +13,7 @@ readme = "README.md"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 addopts = "-v --tb=short"
+markers = ["neo4j: requires a live Neo4j instance reachable via .env settings"]
 
 [tool.ruff]
 line-length = 100

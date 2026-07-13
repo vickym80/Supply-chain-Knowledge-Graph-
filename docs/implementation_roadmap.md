@@ -1,5 +1,7 @@
 # Implementation Roadmap
 
+> **Status note:** this is the original Week 1–4 MVP roadmap, kept as a historical record. Its "Beyond the MVP" section lists Neo4j integration, DoWhy/EconML causal inference, real data integration, and auth as future work — all four are implemented today. Live-data plumbing, graph auto-refresh, scheduled batch re-estimation, and CI (added afterward) are documented in `docs/causal_reestimation_design.md` and `docs/rca_walkthrough_sku1002_stockout.md`, not here.
+
 This document provides a phased roadmap for implementing the supply‑chain causal knowledge graph and GraphRAG service.  It summarises the major workstreams, their objectives, estimated durations and deliverables.  The roadmap is intended to guide an initial 4‑week sprint to deliver an MVP.
 
 ## Week 1: Ontology and Graph Foundation

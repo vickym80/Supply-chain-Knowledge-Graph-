@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,11 @@ class _NullRedis:
     def ping(self) -> bool: return False
     def pipeline(self) -> "_NullRedis": return self
     def execute(self) -> list: return []
+
+    def set(self, key: str, value: Any, nx: bool = False, ex: Optional[int] = None) -> bool:
+        # No-op stub grants every lock — acceptable since single-process /
+        # no-Redis deployments have no concurrent replica to guard against.
+        return True
 
 
 @lru_cache(maxsize=1)

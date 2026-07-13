@@ -45,24 +45,23 @@ def _build_dot_graph(
     return "\n".join(lines)
 
 
-def estimate_ate_backdoor(
+def fit_backdoor_model(
     data,  # pd.DataFrame
     treatment: str,
     outcome: str,
     confounders: list[str],
     mediators: Optional[list[str]] = None,
-) -> CausalEffect:
-    """Estimate ATE using DoWhy backdoor propensity score weighting.
+):
+    """Fit a DoWhy backdoor-adjustment model, return ``(model, estimand, estimate)``.
 
-    Args:
-        data: DataFrame with treatment, outcome, and confounder columns.
-        treatment: Column name for the treatment variable.
-        outcome: Column name for the outcome variable.
-        confounders: List of confounder column names present in data.
-        mediators: Intermediate path nodes (used for graph structure only).
+    Split out from ``estimate_ate_backdoor`` so callers that need the raw
+    ``dowhy.CausalModel``/estimand/estimate objects (the refutation suite,
+    batch re-estimation) don't have to re-fit the model themselves.
 
-    Returns:
-        CausalEffect with estimate, p_value, and confidence_interval.
+    The estimand is returned alongside the estimate because DoWhy's
+    ``CausalModel.refute_estimate(estimand, estimate, method_name=...)``
+    requires both — a caller that only has the estimate cannot run any
+    refutation test.
     """
     try:
         import dowhy  # type: ignore[import]
@@ -100,12 +99,40 @@ def estimate_ate_backdoor(
         confidence_intervals=False,
         test_significance=False,
     )
+    return model, estimand, estimate
+
+
+def estimate_ate_backdoor(
+    data,  # pd.DataFrame
+    treatment: str,
+    outcome: str,
+    confounders: list[str],
+    mediators: Optional[list[str]] = None,
+) -> CausalEffect:
+    """Estimate ATE using DoWhy backdoor propensity score weighting.
+
+    Args:
+        data: DataFrame with treatment, outcome, and confounder columns.
+        treatment: Column name for the treatment variable.
+        outcome: Column name for the outcome variable.
+        confounders: List of confounder column names present in data.
+        mediators: Intermediate path nodes (used for graph structure only).
+
+    Returns:
+        CausalEffect with estimate, p_value, and confidence_interval.
+    """
+    available_confounders = [c for c in confounders if c in data.columns]
+    _, _, estimate = fit_backdoor_model(data, treatment, outcome, confounders, mediators)
 
     ate = float(estimate.value)
-    p_value = 1.0
     ci = [ate - 0.1 * abs(ate), ate + 0.1 * abs(ate)]
 
-    # Approximate p-value from a t-test on the OLS residuals (no subprocess needed)
+    # Approximate p-value from a t-test on the OLS residuals (no subprocess needed).
+    # This is a real statistic computed from the fitted regression, not a guess —
+    # if it can't be computed (e.g. n <= k), report p_value_available=False rather
+    # than silently defaulting to a value that looks significant or insignificant.
+    p_value: Optional[float] = None
+    p_value_available = False
     try:
         import numpy as np
         X_vals = data[available_confounders + [treatment]].values if available_confounders else data[[treatment]].values
@@ -119,11 +146,17 @@ def estimate_ate_backdoor(
             t_stat = coeffs[-1] / (np.sqrt(cov[-1, -1]) + 1e-9)
             from scipy import stats as sp_stats
             p_value = float(2 * sp_stats.t.sf(abs(t_stat), df=n - k))
+            p_value_available = True
     except Exception:  # noqa: BLE001
         pass
 
     logger.info(
-        "DoWhy ATE: treatment=%s, outcome=%s, ATE=%.4f, p=%.4f",
+        "DoWhy ATE: treatment=%s, outcome=%s, ATE=%.4f, p=%s",
         treatment, outcome, ate, p_value,
     )
-    return CausalEffect(estimate=ate, p_value=p_value, confidence_interval=ci)
+    return CausalEffect(
+        estimate=ate,
+        p_value=p_value,
+        p_value_available=p_value_available,
+        confidence_interval=ci,
+    )

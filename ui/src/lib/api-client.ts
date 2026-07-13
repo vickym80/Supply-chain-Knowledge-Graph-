@@ -5,9 +5,12 @@
 
 import type {
   DashboardResponse,
+  DriverEvidenceRecord,
+  EvidenceSummary,
   GraphResponse,
   LLMHealthResponse,
   OntologyInfo,
+  PredictiveRCAResponse,
   RCAResponse,
 } from "./types";
 
@@ -76,6 +79,12 @@ export function streamExplanation(
   return () => controller.abort();
 }
 
+export const runPredictiveRCA = (query: string): Promise<PredictiveRCAResponse> =>
+  apiFetch("/rca/predict", {
+    method: "POST",
+    body: JSON.stringify({ query }),
+  });
+
 // ── Graph ─────────────────────────────────────────────────────────────────────
 
 export const getGraph = (): Promise<GraphResponse> =>
@@ -83,6 +92,12 @@ export const getGraph = (): Promise<GraphResponse> =>
     apiFetch<GraphResponse["nodes"]>("/graph/nodes"),
     apiFetch<GraphResponse["edges"]>("/graph/edges"),
   ]).then(([nodes, edges]) => ({ nodes, edges }));
+
+export const getEvidenceSummary = (): Promise<EvidenceSummary> =>
+  apiFetch("/graph/evidence-summary");
+
+export const getDriverEvidence = (nodeId: string): Promise<DriverEvidenceRecord[]> =>
+  apiFetch(`/graph/evidence/${encodeURIComponent(nodeId)}`);
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 

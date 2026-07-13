@@ -53,7 +53,25 @@ def estimate_ate_double_ml(
     ate = float(est.ate(X=X))
     ci_raw = est.ate_interval(X=X)
     ci = [float(ci_raw[0].mean()), float(ci_raw[1].mean())]
-    p_value = 0.05  # EconML does not directly expose p-values; use 0.05 as placeholder
+
+    # EconML's LinearDML supports real inference via ate_inference() (a
+    # NormalInferenceResults object with a proper p-value from the DML
+    # asymptotic normal approximation) — use that instead of a fabricated
+    # constant. If inference can't be computed for this configuration, report
+    # p_value_available=False rather than a fake number.
+    p_value: Optional[float] = None
+    p_value_available = False
+    try:
+        ate_inf = est.ate_inference(X=X)
+        p_value = float(np.asarray(ate_inf.pvalue()).mean())
+        p_value_available = True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("EconML ate_inference() unavailable: %s", exc)
 
     logger.info("EconML Double ML ATE: treatment=%s, outcome=%s, ATE=%.4f", treatment, outcome, ate)
-    return CausalEffect(estimate=ate, p_value=p_value, confidence_interval=ci)
+    return CausalEffect(
+        estimate=ate,
+        p_value=p_value,
+        p_value_available=p_value_available,
+        confidence_interval=ci,
+    )

@@ -141,6 +141,54 @@ export interface ScoreBreakdown {
   path_simplicity: number;
 }
 
+// ── Predictive RCA types (future-dates projection — see POST /rca/predict) ────
+// Deliberately standalone: this is a projection layer over existing causal
+// ATE priors, not a new causal estimate, so it does not reuse RootCause /
+// CausalEffect (which represent a real DoWhy/EconML fit).
+
+export interface HopAte {
+  source: string;
+  target: string;
+  ate_estimate: number | null;
+  ate_available: boolean;
+}
+
+export interface PredictedRiskDriver {
+  driver_id: string;
+  metric: string;
+  causal_path: string;
+  as_of_date: string;
+  target_date: string;
+  forecast_method: string;
+  baseline_value: number;
+  projected_value: number;
+  projected_driver_delta: number;
+  projected_driver_delta_pct: number;
+  hop_ate_chain: HopAte[];
+  projected_kpi_delta: number | null;
+  is_projection: true;
+  insufficient_ate_coverage: boolean;
+  based_on_ate_valid_from: string | null;
+}
+
+export interface PredictiveResolvedContext {
+  sku_id: string | null;
+  dc_id: string | null;
+  horizon_days: number;
+  as_of_date: string | null;
+  target_date: string | null;
+}
+
+export interface PredictiveRCAResponse {
+  query: string;
+  target_kpi: string;
+  resolved_context: PredictiveResolvedContext;
+  predicted_risk_drivers: PredictedRiskDriver[];
+  is_projection: true;
+  disclaimer: string;
+  lifecycle: LifecycleStage[];
+}
+
 // ── Graph types ───────────────────────────────────────────────────────────────
 
 export interface GraphNode {
@@ -167,6 +215,26 @@ export interface GraphEdge {
 export interface GraphResponse {
   nodes: GraphNode[];
   edges: GraphEdge[];
+}
+
+// ── Investigation Surface (evidence) types ──────────────────────────────────
+
+export interface EvidenceSummaryEntry {
+  count: number;
+  latest_date: string | null;
+}
+
+export type EvidenceSummary = Record<string, EvidenceSummaryEntry>;
+
+export interface DriverEvidenceRecord {
+  evidence_id: string;
+  evidence_labels: string[];
+  evidence_type: string;
+  observed_value: number | null;
+  threshold_value: number | null;
+  severity: string | null;
+  confidence: number | null;
+  date: string;
 }
 
 // ── Settings types ────────────────────────────────────────────────────────────

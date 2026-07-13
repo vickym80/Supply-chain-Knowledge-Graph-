@@ -5,11 +5,14 @@ services:
   neo4j:
     image: neo4j:5.18-community
     container_name: sc_graphrag_neo4j
+    restart: unless-stopped
     ports:
       - "7474:7474"   # HTTP browser
       - "7687:7687"   # Bolt
+    env_file:
+      - .env
     environment:
-      NEO4J_AUTH: neo4j/your-password
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-neo4j}
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_procedures_unrestricted: apoc.*
       NEO4J_dbms_memory_heap_initial__size: 512m
@@ -22,11 +25,16 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
 
   # ── Redis Cache ───────────────────────────────────────────────────────────
   redis:
     image: redis:7.2-alpine
     container_name: sc_graphrag_redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
     command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
@@ -37,11 +45,16 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 384m
 
   # ── ChromaDB Vector Store ─────────────────────────────────────────────────
   chromadb:
     image: chromadb/chroma:0.4.24
     container_name: sc_graphrag_chroma
+    restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
@@ -54,6 +67,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512m
 
   # ── FastAPI Backend ───────────────────────────────────────────────────────
   api:
@@ -61,6 +78,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: sc_graphrag_api
+    restart: unless-stopped
     ports:
       - "8080:8080"
     env_file:
@@ -70,6 +88,10 @@ services:
       REDIS_URL: redis://redis:6379
       CHROMA_HOST: chromadb
       CHROMA_PORT: 8000
+      # Databricks credentials (DATABRICKS_HOST/HTTP_PATH/TOKEN) are picked up
+      # from .env via env_file above — no explicit pass-through needed. Left
+      # unset here in this environment; set them in .env to go live against
+      # real Delta tables (see rca_agent/databricks_client.py).
     depends_on:
       neo4j:
         condition: service_healthy
@@ -79,6 +101,16 @@ services:
         condition: service_healthy
     volumes:
       - ./ontology:/app/ontology:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
 
 volumes:
   neo4j_data:

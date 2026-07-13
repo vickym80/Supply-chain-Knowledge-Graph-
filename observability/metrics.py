@@ -77,6 +77,11 @@ if _prometheus_available:
         "Total RCA pipeline executions",
         labelnames=["status"],
     )
+    FEATURE_FETCH_FALLBACK_TOTAL = Counter(
+        "feature_fetch_fallback_total",
+        "Feature fetches served by synthetic fallback instead of a live data source",
+        labelnames=["reason"],
+    )
 else:
     logger.debug("prometheus_client not installed — metrics disabled")
     PATH_RETRIEVAL_LATENCY = _NoopMetric()         # type: ignore[assignment]
@@ -85,6 +90,7 @@ else:
     LLM_TOKENS_USED = _NoopMetric()               # type: ignore[assignment]
     CACHE_HIT_RATIO = _NoopMetric()               # type: ignore[assignment]
     RCA_RUN_TOTAL = _NoopMetric()                 # type: ignore[assignment]
+    FEATURE_FETCH_FALLBACK_TOTAL = _NoopMetric()  # type: ignore[assignment]
 
 
 def metrics_response() -> tuple[bytes, str]:

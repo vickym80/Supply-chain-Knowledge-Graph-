@@ -1,5 +1,7 @@
 # RCA Agent Design
 
+> **Status note:** this document describes the original design intent and still accurately reflects the architecture. Where it says "placeholder"/"stub"/"skeleton" below, that has since been implemented — see `docs/rca_walkthrough_sku1002_stockout.md` for a real, current-state trace of a live request, and `docs/causal_reestimation_design.md` for the batch ATE re-estimation design added after this doc was written.
+
 The Root Cause Analysis (RCA) agent is responsible for validating and ranking potential causes for a KPI change based on the context retrieved by GraphRAG.  This document outlines the key responsibilities of the RCA agent and provides a high‑level design for its implementation.
 
 ## 1. Responsibilities
@@ -55,7 +57,7 @@ The agent must interpret the structure and prepare data accordingly.
 
 ## 3. Data Retrieval
 
-The agent should query the lakehouse for the required feature columns and KPI observations at the appropriate grain (e.g. `sku_dc_day`) for the specified time window.  Depending on the backend, this might involve SQL queries, Spark jobs or Python DataFrame operations.  The `databricks_client.py` module in this repository is a placeholder for making such queries.
+The agent queries the lakehouse for the required feature columns and KPI observations at the appropriate grain (e.g. `sku_dc_day`) for the specified time window.  `databricks_client.py` implements this: real point-in-time SQL queries against Delta gold tables when `DATABRICKS_HOST`/`DATABRICKS_HTTP_PATH`/`DATABRICKS_TOKEN` are configured, otherwise a deterministic simulated feed anchored to the real calendar (a rolling window, not a fixed dataset) so the rest of the pipeline always has real-shaped data to run against.
 
 Data retrieval must enforce **point‑in‑time correctness**, meaning that only data available prior to or during the time window should be used in the analysis.  For example, to compute the effect of a supplier lead time delay on stockout rate, the agent should not use future inventory or demand information.
 

@@ -10,10 +10,14 @@ Falls back gracefully when causal libraries or data are unavailable.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
+from observability.metrics import CAUSAL_ESTIMATION_DURATION, RCA_RUN_TOTAL
+from observability.mlflow_tracker import log_rca_run
+
 from .causal_model_registry import get_estimator
-from .databricks_client import fetch_features
+from .databricks_client import DatabricksUnavailableError, fetch_features
 from .schemas import CausalEffect, RCAInput, RCARootCause
 
 logger = logging.getLogger(__name__)
@@ -92,6 +96,14 @@ def run_causal_rca(
                 rca_input.business_context.get("time_window", ""),
             )
             df = pd.DataFrame(raw_data)
+        except DatabricksUnavailableError as exc:
+            # A hard outage (feature_data_fail_mode="raise"), not the expected
+            # dev/demo synthetic fallback — surface it on the response instead
+            # of silently returning a cause with no causal_effect at all.
+            logger.error("Live data source unavailable for %s: %s", cause.root_cause, exc)
+            RCA_RUN_TOTAL.labels(status="data_source_unavailable").inc()
+            updated.append(cause.model_copy(update={"data_source_degraded": True}))
+            continue
         except Exception as exc:  # noqa: BLE001
             logger.warning("Feature fetch failed for %s: %s", cause.root_cause, exc)
             updated.append(cause)
@@ -111,6 +123,7 @@ def run_causal_rca(
         confounders = [c for c in path.candidate_confounders if c in df.columns]
 
         # Run causal estimation
+        t0 = time.perf_counter()
         try:
             causal_effect: Optional[CausalEffect] = estimator(
                 data=df,
@@ -121,15 +134,33 @@ def run_causal_rca(
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Causal estimation failed for %s (%s): %s", cause.root_cause, method_used, exc)
+            RCA_RUN_TOTAL.labels(status="estimation_failed").inc()
             updated.append(cause)
             continue
+        finally:
+            CAUSAL_ESTIMATION_DURATION.labels(method=method_used).observe(time.perf_counter() - t0)
 
         logger.info(
-            "Causal effect for %s: ATE=%.4f p=%.4f (method=%s)",
+            "Causal effect for %s: ATE=%.4f p=%s (method=%s)",
             cause.root_cause,
             causal_effect.estimate,
             causal_effect.p_value,
             method_used,
+        )
+        RCA_RUN_TOTAL.labels(status="success").inc()
+        # refutation_passed=False here means "not run", not "failed" — the DoWhy
+        # refutation suite is deliberately not invoked on the per-request path
+        # (too slow for interactive latency); it only gates the batch ATE
+        # re-estimation job that updates the canonical ontology priors.
+        log_rca_run(
+            kpi=rca_input.target_kpi,
+            treatment=treatment,
+            method=method_used,
+            ate=causal_effect.estimate,
+            p_value=causal_effect.p_value if causal_effect.p_value is not None else float("nan"),
+            evidence_score=cause.evidence_score,
+            refutation_passed=False,
+            extra_metrics={"p_value_available": float(causal_effect.p_value_available)},
         )
         updated.append(cause.model_copy(update={"causal_effect": causal_effect}))
 

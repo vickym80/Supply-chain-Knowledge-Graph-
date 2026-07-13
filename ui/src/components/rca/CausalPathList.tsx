@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Microscope } from "lucide-react";
 import type { CandidatePath } from "@/lib/types";
 import { ConfidenceBadge } from "@/components/shared/ConfidenceBadge";
 import { cn } from "@/lib/utils";
@@ -10,9 +10,10 @@ interface Props {
   paths: CandidatePath[];
   selectedPathId?: string;
   onSelect: (pathId: string) => void;
+  targetKpi?: string;
 }
 
-export function CausalPathList({ paths, selectedPathId, onSelect }: Props) {
+export function CausalPathList({ paths, selectedPathId, onSelect, targetKpi }: Props) {
   return (
     <div className="rounded-xl border border-gray-200 bg-white divide-y divide-gray-50">
       <div className="px-4 py-3">
@@ -26,6 +27,7 @@ export function CausalPathList({ paths, selectedPathId, onSelect }: Props) {
           path={path}
           selected={path.path_id === selectedPathId}
           onSelect={() => onSelect(path.path_id)}
+          targetKpi={targetKpi}
         />
       ))}
     </div>
@@ -36,10 +38,12 @@ function PathRow({
   path,
   selected,
   onSelect,
+  targetKpi,
 }: {
   path: CandidatePath;
   selected: boolean;
   onSelect: () => void;
+  targetKpi?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -83,6 +87,16 @@ function PathRow({
           />
         </div>
         <ConfidenceBadge score={path.score} />
+        <a
+          href={`/graph?path=${path.nodes.map(encodeURIComponent).join(",")}${targetKpi ? `&kpi=${encodeURIComponent(targetKpi)}` : ""}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          title="View this causal chain in the Graph Explorer"
+          className="text-violet-400 hover:text-violet-600"
+        >
+          <Microscope className="h-3.5 w-3.5" />
+        </a>
         <button
           onClick={(e) => { e.stopPropagation(); setExpanded((p) => !p); }}
           className="text-gray-400 hover:text-gray-600"

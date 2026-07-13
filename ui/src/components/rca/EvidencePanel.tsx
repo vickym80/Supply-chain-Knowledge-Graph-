@@ -12,8 +12,8 @@ export function EvidencePanel({ rootCauses }: Props) {
       <div className="px-4 py-3">
         <h3 className="text-sm font-semibold text-gray-700">Root Cause Evidence</h3>
       </div>
-      {rootCauses.slice(0, 5).map((rc) => (
-        <div key={rc.root_cause} className="px-4 py-3 space-y-2">
+      {rootCauses.slice(0, 5).map((rc, i) => (
+        <div key={`${rc.root_cause}-${i}`} className="px-4 py-3 space-y-2">
           <div className="flex items-center justify-between">
             <p className="text-sm font-medium text-gray-900">
               {rc.root_cause.replace(/_/g, " ")}

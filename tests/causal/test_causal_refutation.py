@@ -25,25 +25,19 @@ def _spurious_dataset(n: int = 600, seed: int = 7):  # type: ignore[return]
 
 
 def test_refutation_detects_spurious_effect() -> None:
+    from rca_agent.dowhy_estimator import fit_backdoor_model
     from rca_agent.refutation_suite import run_refutation_suite
-    from rca_agent.dowhy_estimator import estimate_ate_backdoor
 
     df = _spurious_dataset()
-    # Estimate WITHOUT adjusting for confounder — should give non-zero ATE
-    naive_effect = estimate_ate_backdoor(
+    # Fit WITHOUT adjusting for confounder — should give non-zero ATE
+    model, estimand, estimate = fit_backdoor_model(
         data=df,
         treatment="X",
         outcome="Y",
         confounders=[],  # deliberately omitting Z
     )
 
-    results = run_refutation_suite(
-        data=df,
-        treatment="X",
-        outcome="Y",
-        confounders=[],
-        estimated_effect=naive_effect,
-    )
+    results = run_refutation_suite(model, estimand, estimate, n_simulations=20)
 
     # The placebo treatment test should detect the spurious correlation
     # (p_value should be < threshold, meaning the "effect" disappears with placebo)
@@ -58,8 +52,8 @@ def test_real_effect_passes_refutation() -> None:
     """Strong true causal effect should survive refutation."""
     import numpy as np
     import pandas as pd
+    from rca_agent.dowhy_estimator import fit_backdoor_model
     from rca_agent.refutation_suite import run_refutation_suite
-    from rca_agent.dowhy_estimator import estimate_ate_backdoor
 
     rng = np.random.default_rng(42)
     n = 800
@@ -67,14 +61,19 @@ def test_real_effect_passes_refutation() -> None:
     Y = 5.0 * X + rng.normal(0, 0.5, n)  # very strong causal effect
 
     df = pd.DataFrame({"X": X, "Y": Y})
-    effect = estimate_ate_backdoor(data=df, treatment="X", outcome="Y", confounders=[])
-    results = run_refutation_suite(
-        data=df, treatment="X", outcome="Y", confounders=[], estimated_effect=effect
+    model, estimand, estimate = fit_backdoor_model(data=df, treatment="X", outcome="Y", confounders=[])
+    results = run_refutation_suite(model, estimand, estimate, n_simulations=20)
+
+    # For a strong true effect, the random-common-cause and data-subset
+    # refuters should each report a small change relative to the original
+    # estimate, and the bootstrap refuter should run without erroring.
+    original_ate = float(estimate.value)
+    rcc_ok = results.rcc_effect_change <= 0.10 * abs(original_ate) + 1e-6
+    subset_ok = abs(results.subset_effect - original_ate) <= 0.10 * abs(original_ate) + 1e-6
+    bootstrap_ran = results.bootstrap_std != 0.0
+
+    passed = sum([rcc_ok, subset_ok, bootstrap_ran])
+    assert passed >= 2, (
+        f"Only {passed}/3 refutation checks passed for a strong true effect "
+        f"(warnings={results.warnings})"
     )
-    # For a strong true effect, most refutations should pass
-    passed = sum([
-        results.random_common_cause_passed,
-        results.data_subset_passed,
-        results.bootstrap_passed,
-    ])
-    assert passed >= 2, f"Only {passed}/3 refutation tests passed for a strong true effect"

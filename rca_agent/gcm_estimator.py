@@ -58,8 +58,12 @@ def estimate_gcm_attribution(
         treatment_attr = 0.0
 
     logger.info("GCM attribution: treatment=%s → outcome=%s, attr=%.4f", treatment, outcome, treatment_attr)
+    # Intrinsic causal influence is a variance-attribution fraction, not a
+    # hypothesis-test statistic — there is no p-value concept for it. Report
+    # p_value_available=False instead of a fabricated significance level.
     return CausalEffect(
         estimate=treatment_attr,
-        p_value=0.05,
+        p_value=None,
+        p_value_available=False,
         confidence_interval=[max(0.0, treatment_attr - 0.1), min(1.0, treatment_attr + 0.1)],
     )

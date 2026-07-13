@@ -2,8 +2,13 @@
 
 Reads YAML ontology files and upserts nodes and edges into Neo4j using
 MERGE semantics so the operation is idempotent — running it twice does
-not create duplicates.  Each node/edge carries an ``_ontology_version``
-property for migration tracking.
+not create duplicates. Each node/edge carries `ontology_version`,
+`source_file`, and `updated_at` metadata properties for migration tracking.
+
+The actual Cypher is built by `cypher_generator.py` — the same
+grouping/id logic that produces the committed, reviewable scripts under
+`cypher/` — so what this loader executes at runtime can never drift from
+what's checked into the repo.
 """
 
 from __future__ import annotations
@@ -12,57 +17,79 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from .cypher_generator import build_edge_merge_statements, build_node_merge_statements
 from .neo4j_client import Neo4jClient
+from .schema_taxonomy import GRAPH_NODE_LABEL
+from .yaml_utils import load_yaml_list
 
 logger = logging.getLogger(__name__)
 
-# Map YAML label → additional Neo4j label applied alongside OntologyNode.
-# This allows fine-grained indexes and label-based queries.
-LABEL_HIERARCHY: dict[str, list[str]] = {
-    "KPI": ["KPI", "OntologyNode"],
-    "SKU": ["SKU", "OntologyNode"],
-    "DistributionCenter": ["DistributionCenter", "OntologyNode"],
-    "Supplier": ["Supplier", "OntologyNode"],
-    "CausalDriver": ["CausalDriver", "OntologyNode"],
-    "IntermediateFactor": ["CausalMediator", "OntologyNode"],
-    "CausalMediator": ["CausalMediator", "OntologyNode"],
-    "Intervention": ["Intervention", "OntologyNode"],
-    "GoldTable": ["GoldTable", "OntologyNode"],
-    "SupplierTier": ["SupplierTier", "OntologyNode"],
-    "Carrier": ["Carrier", "OntologyNode"],
-    "TransportLane": ["TransportLane", "OntologyNode"],
-    "Port": ["Port", "OntologyNode"],
-    "LeadTimeEventType": ["LeadTimeEventType", "OntologyNode"],
-    "InventorySnapshotGrain": ["InventorySnapshotGrain", "OntologyNode"],
-    "CalendarEvent": ["CalendarEvent", "OntologyNode"],
-    "GeopoliticalRisk": ["GeopoliticalRisk", "RiskNode", "OntologyNode"],
-    "SupplyRisk": ["SupplyRisk", "RiskNode", "OntologyNode"],
-    "DemandRisk": ["DemandRisk", "RiskNode", "OntologyNode"],
-    "LogisticsRisk": ["LogisticsRisk", "RiskNode", "OntologyNode"],
-    "ComplianceRequirement": ["ComplianceRequirement", "OntologyNode"],
-}
+# Optional ontology node-extension files, appended to nodes.yaml if present.
+OPTIONAL_NODE_EXTENSIONS = ("risk_taxonomy.yaml", "logistics_network.yaml")
 
 
-def _load_yaml(path: Path) -> list[dict[str, Any]]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return data if isinstance(data, list) else []
+def _fetch_existing_node_ids(client: Neo4jClient) -> set[str]:
+    rows = client.run_query(f"MATCH (n:{GRAPH_NODE_LABEL}) RETURN n.id AS id", {})
+    return {r["id"] for r in rows if r.get("id")}
 
 
-def _merge_node_cypher(label: str) -> str:
-    """Return a MERGE+SET Cypher statement for a given primary label."""
-    return (
-        f"MERGE (n:{label} {{id: $id}}) "
-        "SET n += $props, n._ontology_version = $version"
+def load_node_records(
+    client: Neo4jClient,
+    nodes: list[dict[str, Any]],
+    ontology_version: str,
+    source_label: str,
+) -> int:
+    """Upsert an in-memory list of node dicts into Neo4j.
+
+    The same idempotent MERGE builder used by the file-based ``load_nodes``
+    — shared so the incremental sync job (which has no YAML file to read)
+    gets the exact same upsert semantics as the one-shot ontology load.
+    """
+    valid_nodes = []
+    for node in nodes:
+        if not node.get("id"):
+            logger.warning("Skipping node with no id: %s", node)
+            continue
+        valid_nodes.append(node)
+
+    statements = build_node_merge_statements(valid_nodes, ontology_version, source_label)
+    client.run_write_batch(statements)
+
+    logger.info("Upserted %d nodes from %s (ontology v%s)", len(valid_nodes), source_label, ontology_version)
+    return len(valid_nodes)
+
+
+def load_edge_records(
+    client: Neo4jClient,
+    edges: list[dict[str, Any]],
+    ontology_version: str,
+    source_label: str,
+    known_node_ids: set[str] | None = None,
+) -> tuple[int, int]:
+    """Upsert an in-memory list of edge dicts into Neo4j.
+
+    Uses a deterministic `source::TYPE::target` relationship id as the
+    MERGE key, so re-running is idempotent. Edges whose source or target
+    id does not exist are skipped with a warning rather than silently
+    dropped. Returns (loaded_count, skipped_count).
+    """
+    known_ids = known_node_ids if known_node_ids is not None else _fetch_existing_node_ids(client)
+
+    statements, skipped = build_edge_merge_statements(edges, known_ids, ontology_version, source_label)
+    for edge in skipped:
+        logger.warning(
+            "Skipping edge %s -[%s]-> %s (%s)",
+            edge.get("source"), edge.get("type", "?"), edge.get("target"), edge["reason"],
+        )
+
+    client.run_write_batch(statements)
+    loaded = sum(len(params["rows"]) for _, params in statements)
+
+    logger.info(
+        "Upserted %d edges, skipped %d dangling edge(s) from %s (ontology v%s)",
+        loaded, len(skipped), source_label, ontology_version,
     )
-
-
-def _apply_extra_labels(client: Neo4jClient, node_id: str, labels: list[str]) -> None:
-    """Apply additional labels to a node that was already MERGEd by id."""
-    label_str = ":".join(labels)
-    cypher = f"MATCH (n {{id: $id}}) SET n:{label_str}"
-    client.run_write(cypher, {"id": node_id})
+    return loaded, len(skipped)
 
 
 def load_nodes(
@@ -70,75 +97,26 @@ def load_nodes(
     nodes_file: Path,
     ontology_version: str = "2.0.0",
 ) -> int:
-    """Upsert all nodes from nodes.yaml into Neo4j.
+    """Upsert all nodes from a YAML node file into Neo4j.
 
     Returns the number of nodes processed.
     """
-    nodes = _load_yaml(nodes_file)
-    statements: list[tuple[str, dict[str, Any]]] = []
-
-    for node in nodes:
-        node_id = node.get("id")
-        label = node.get("label", "OntologyNode")
-        if not node_id:
-            logger.warning("Skipping node with no id: %s", node)
-            continue
-
-        props = {k: v for k, v in node.items() if k not in ("id", "label")}
-        props["id"] = node_id
-        props["label"] = label
-
-        primary_label = label if label in LABEL_HIERARCHY else "OntologyNode"
-        cypher = _merge_node_cypher(primary_label)
-        statements.append((cypher, {"id": node_id, "props": props, "version": ontology_version}))
-
-    client.run_write_batch(statements)
-
-    # Apply secondary labels in a second pass
-    for node in nodes:
-        node_id = node.get("id")
-        label = node.get("label", "OntologyNode")
-        extra_labels = LABEL_HIERARCHY.get(label, ["OntologyNode"])
-        if len(extra_labels) > 1:
-            _apply_extra_labels(client, node_id, extra_labels)
-
-    logger.info("Upserted %d nodes (ontology v%s)", len(nodes), ontology_version)
-    return len(nodes)
+    nodes = load_yaml_list(nodes_file, required=True)
+    return load_node_records(client, nodes, ontology_version, nodes_file.name)
 
 
 def load_edges(
     client: Neo4jClient,
     edges_file: Path,
     ontology_version: str = "2.0.0",
-) -> int:
-    """Upsert all edges from edges.yaml into Neo4j.
+    known_node_ids: set[str] | None = None,
+) -> tuple[int, int]:
+    """Upsert all edges from a YAML edge file into Neo4j.
 
-    Uses MERGE on (source_id, target_id, type) as the natural key so
-    re-running is idempotent.  Returns the number of edges processed.
+    Returns (loaded_count, skipped_count).
     """
-    edges = _load_yaml(edges_file)
-    statements: list[tuple[str, dict[str, Any]]] = []
-
-    for edge in edges:
-        src = edge.get("source")
-        tgt = edge.get("target")
-        rel_type = edge.get("type", "RELATES_TO")
-        if not src or not tgt:
-            logger.warning("Skipping edge with missing source/target: %s", edge)
-            continue
-
-        props = {k: v for k, v in edge.items() if k not in ("source", "target", "type")}
-
-        cypher = (
-            "MATCH (a {id: $src}), (b {id: $tgt}) "
-            f"MERGE (a)-[r:{rel_type}]->(b) "
-            "SET r += $props, r._ontology_version = $version"
-        )
-        statements.append((cypher, {"src": src, "tgt": tgt, "props": props, "version": ontology_version}))
-
-    client.run_write_batch(statements)
-    logger.info("Upserted %d edges (ontology v%s)", len(edges), ontology_version)
-    return len(edges)
+    edges = load_yaml_list(edges_file, required=True)
+    return load_edge_records(client, edges, ontology_version, edges_file.name, known_node_ids)
 
 
 def load_ontology(
@@ -149,36 +127,65 @@ def load_ontology(
     """Full ontology load: schema + nodes + edges.
 
     Creates schema constraints first, then upserts nodes, then edges.
-    Returns a summary dict with node_count and edge_count.
+    Returns a summary dict with node_count, edge_count, skipped_edge_count.
     """
     client.create_schema_constraints()
 
     node_files = [ontology_dir / "nodes.yaml"]
-    edge_files = [ontology_dir / "edges.yaml"]
-
-    # Load optional extension files if they exist
-    for extra in ("risk_taxonomy.yaml", "logistics_network.yaml"):
+    for extra in OPTIONAL_NODE_EXTENSIONS:
         path = ontology_dir / extra
         if path.exists():
             node_files.append(path)
 
-    node_count = sum(load_nodes(client, f, ontology_version) for f in node_files if f.exists())
-    edge_count = sum(load_edges(client, f, ontology_version) for f in edge_files if f.exists())
+    node_count = sum(load_nodes(client, f, ontology_version) for f in node_files)
 
-    logger.info("Ontology load complete: %d nodes, %d edges", node_count, edge_count)
-    return {"node_count": node_count, "edge_count": edge_count}
+    known_ids = _fetch_existing_node_ids(client)
+    edge_files = [ontology_dir / "edges.yaml"]
+    edge_results = [
+        load_edges(client, f, ontology_version, known_node_ids=known_ids)
+        for f in edge_files
+        if f.exists()
+    ]
+    edge_count = sum(r[0] for r in edge_results)
+    skipped_edge_count = sum(r[1] for r in edge_results)
+
+    logger.info(
+        "Ontology load complete: %d nodes, %d edges, %d skipped",
+        node_count, edge_count, skipped_edge_count,
+    )
+    return {"node_count": node_count, "edge_count": edge_count, "skipped_edge_count": skipped_edge_count}
 
 
 if __name__ == "__main__":
-    import os
-    from dotenv import load_dotenv  # type: ignore[import]
+    import sys
 
-    load_dotenv()
-    _client = Neo4jClient(
-        uri=os.environ["NEO4J_URI"],
-        user=os.environ["NEO4J_USER"],
-        password=os.environ["NEO4J_PASSWORD"],
-    )
-    summary = load_ontology(_client, Path("ontology"))
-    print(summary)
-    _client.close()
+    from config.settings import get_settings
+
+    try:
+        settings = get_settings()
+    except Exception as exc:  # noqa: BLE001
+        print(f"ERROR: failed to load settings from .env — {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    client: Neo4jClient | None = None
+    try:
+        client = Neo4jClient(
+            uri=settings.neo4j_uri,
+            user=settings.neo4j_user,
+            password=settings.neo4j_password.get_secret_value(),
+            database=settings.neo4j_database,
+            max_pool_size=settings.neo4j_max_pool_size,
+        )
+        if not client.health_check():
+            print(
+                f"ERROR: Neo4j health check failed for {settings.neo4j_uri} "
+                f"(db={settings.neo4j_database}). Verify the instance is running and "
+                f"NEO4J_URI/NEO4J_USER/NEO4J_PASSWORD in .env are correct.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        summary = load_ontology(client, Path(settings.ontology_dir), settings.ontology_version)
+        print(summary)
+    finally:
+        if client is not None:
+            client.close()

@@ -2,27 +2,49 @@
 
 In production (DATABRICKS_HOST is configured), queries real Delta tables with
 point-in-time correctness.  In development / test, generates deterministic
-synthetic data so the pipeline always runs without external dependencies.
+synthetic data anchored to the real calendar so the pipeline always runs
+without external dependencies, while still behaving like a live feed: the
+30-day observation window ends "today" and shifts forward every real day,
+rather than being a single fixed dataset for all time.
 
 Deterministic synthetic data:
-  - Seeded by hash(sku_id, dc_id, feature_id) so the same context always
-    produces the same numbers (reproducible tests, stable demos).
+  - Seeded by hash(sku_id, dc_id, feature_id, epoch_day) so a given calendar
+    day always produces the same numbers (reproducible tests, stable demos
+    within a day) while the window as a whole advances with real time.
   - Uses a realistic range per feature type rather than pure random.
+
+Live-data-source fail behavior (``Settings.feature_data_fail_mode``):
+  - "synthetic_fallback" (default): if Databricks is configured but a fetch
+    fails, silently degrade to synthetic data — convenient for dev/demo, but
+    it can mask a real outage, so production should not use this.
+  - "raise": propagate a ``DatabricksUnavailableError`` instead of degrading.
+    This is what a live/production deployment (with real Databricks
+    credentials) should set, so an outage is visible rather than silently
+    replaced with plausible-looking fake numbers.
 """
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import logging
 import math
 from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
+from observability.metrics import FEATURE_FETCH_FALLBACK_TOTAL
+
 from .data_lineage import DataLineageTracker
 from .feature_cache import FeatureCache
 from .feature_query_builder import build_feature_query, resolve_tables
 
 logger = logging.getLogger(__name__)
+
+
+class DatabricksUnavailableError(RuntimeError):
+    """Raised when Databricks is configured but unreachable and
+    ``feature_data_fail_mode="raise"`` — signals a live-data outage rather
+    than silently returning synthetic data."""
 
 
 # ── Synthetic data ranges for known features ─────────────────────────────────
@@ -53,28 +75,47 @@ _FEATURE_RANGES: dict[str, tuple[float, float]] = {
 }
 
 _DEFAULT_RANGE = (0.0, 10.0)
-_N_ROWS = 30  # simulate 30 days of data
+_N_ROWS = 30  # simulate a rolling 30-day window
+_EPOCH = datetime.date(2020, 1, 1)
 
 
-def _synthetic_value(sku_id: str, dc_id: str, feature: str, idx: int) -> float:
-    """Deterministic synthetic value seeded by context hash."""
-    seed = int(hashlib.sha256(f"{sku_id}:{dc_id}:{feature}:{idx}".encode()).hexdigest(), 16)
+def _epoch_day(d: datetime.date) -> int:
+    """Absolute day number since a fixed epoch — the "live clock" that makes
+    the synthetic window advance with real time instead of being frozen."""
+    return (d - _EPOCH).days
+
+
+def _synthetic_value(sku_id: str, dc_id: str, feature: str, epoch_day: int) -> float:
+    """Deterministic synthetic value seeded by context hash + calendar day.
+
+    Keying on the absolute epoch day (rather than a small fixed 0..N index)
+    means a given calendar day always produces the same value, but the
+    30-day window returned by ``_synthetic_features`` shifts forward every
+    real day — simulating a live source where new data points land daily.
+    """
+    seed = int(hashlib.sha256(f"{sku_id}:{dc_id}:{feature}:{epoch_day}".encode()).hexdigest(), 16)
     lo, hi = _FEATURE_RANGES.get(feature, _DEFAULT_RANGE)
     unit = (seed % 10000) / 10000.0
     raw = lo + unit * (hi - lo)
     # Apply a mild sinusoidal trend to make time series look realistic
-    trend = 0.05 * (hi - lo) * math.sin(2 * math.pi * idx / _N_ROWS)
+    trend = 0.05 * (hi - lo) * math.sin(2 * math.pi * epoch_day / _N_ROWS)
     return round(max(lo, min(hi, raw + trend)), 4)
 
 
 def _synthetic_features(
     business_context: Dict[str, str],
     feature_ids: List[str],
+    as_of: Optional[datetime.date] = None,
 ) -> Dict[str, List[float]]:
+    """Rolling ``_N_ROWS``-day synthetic panel ending at ``as_of`` (default:
+    today). Callers normally omit ``as_of``; tests that need a fixed window
+    can pass one explicitly."""
     sku = business_context.get("sku_id", "SKU_DEMO")
     dc = business_context.get("dc_id", "DC_DEMO")
+    end_day = _epoch_day(as_of or datetime.date.today())
+    start_day = end_day - _N_ROWS + 1
     return {
-        feat: [_synthetic_value(sku, dc, feat, i) for i in range(_N_ROWS)]
+        feat: [_synthetic_value(sku, dc, feat, d) for d in range(start_day, end_day + 1)]
         for feat in feature_ids
     }
 
@@ -168,9 +209,20 @@ def fetch_features(
             )
             return result
         except Exception as exc:  # noqa: BLE001
+            from config.settings import get_settings
+            if get_settings().feature_data_fail_mode == "raise":
+                logger.error(
+                    "Databricks fetch failed (%s) and feature_data_fail_mode=raise — "
+                    "not falling back to synthetic data", exc,
+                )
+                raise DatabricksUnavailableError(str(exc)) from exc
             logger.warning("Databricks fetch failed (%s) — using synthetic data", exc)
+            FEATURE_FETCH_FALLBACK_TOTAL.labels(reason="databricks_error").inc()
+    else:
+        FEATURE_FETCH_FALLBACK_TOTAL.labels(reason="not_configured").inc()
 
-    # Synthetic fallback
+    # Synthetic fallback — a rolling window ending today, not a fixed dataset
+    # (see module docstring): simulates a live feed absent real credentials.
     result = _synthetic_features(business_context, feature_ids)
     lineage.record_fetch(
         business_context=business_context,

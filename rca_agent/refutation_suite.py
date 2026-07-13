@@ -33,6 +33,7 @@ class RefutationResults:
 
 def run_refutation_suite(
     model,
+    estimand,
     estimate,
     n_simulations: int = 50,
     robustness_threshold: float = 0.10,
@@ -41,6 +42,9 @@ def run_refutation_suite(
 
     Args:
         model: A fitted ``dowhy.CausalModel`` instance.
+        estimand: The identified estimand returned by
+            ``model.identify_effect()`` — DoWhy's ``refute_estimate`` requires
+            both the estimand and the estimate, not the estimate alone.
         estimate: The causal estimate to validate.
         n_simulations: Number of bootstrap/simulation iterations.
         robustness_threshold: Maximum allowed fractional change in ATE
@@ -55,6 +59,7 @@ def run_refutation_suite(
     # Test 1: Placebo treatment
     try:
         placebo = model.refute_estimate(
+            estimand,
             estimate,
             method_name="placebo_treatment_refuter",
             placebo_type="permute",
@@ -73,6 +78,7 @@ def run_refutation_suite(
     # Test 2: Random common cause
     try:
         rcc = model.refute_estimate(
+            estimand,
             estimate,
             method_name="random_common_cause",
             num_simulations=n_simulations,
@@ -88,6 +94,7 @@ def run_refutation_suite(
     # Test 3: Bootstrap refuter
     try:
         bootstrap = model.refute_estimate(
+            estimand,
             estimate,
             method_name="bootstrap_refuter",
             num_simulations=n_simulations,
@@ -99,6 +106,7 @@ def run_refutation_suite(
     # Test 4: Data subset (80%)
     try:
         subset = model.refute_estimate(
+            estimand,
             estimate,
             method_name="data_subset_refuter",
             subset_fraction=0.8,

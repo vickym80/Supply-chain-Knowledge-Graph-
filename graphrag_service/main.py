@@ -7,6 +7,8 @@ Endpoints (all under /v1/):
     POST /v1/rca/explain/stream        — stream LLM explanation (SSE)
     GET  /v1/graph/nodes               — all ontology nodes (for React Flow)
     GET  /v1/graph/edges               — all ontology edges (for React Flow)
+    GET  /v1/graph/evidence-summary    — evidence-record counts per driver
+    GET  /v1/graph/evidence/{node_id}  — dated evidence records for one driver
     GET  /v1/dashboard/kpi-summary     — latest KPI values + trend
     GET  /v1/settings/llm-health       — test LLM provider connectivity
     GET  /v1/health                    — service health check
@@ -14,6 +16,7 @@ Endpoints (all under /v1/):
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 
@@ -23,7 +26,6 @@ import uuid
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 from contextlib import asynccontextmanager
 from functools import lru_cache
-from pathlib import Path
 from typing import Any, AsyncGenerator, Optional
 
 import networkx as nx
@@ -34,14 +36,15 @@ from fastapi.routing import APIRouter
 from fastapi.security import OAuth2PasswordRequestForm
 
 from config.settings import Settings, get_settings
-from graph_loader.networkx_loader import build_graph
+from observability.logging import configure_logging
+from observability.metrics import metrics_response
 from .audit_log import AuditMiddleware
 from .auth import Token, TokenData, login_for_access_token
 from .context_packer import OntologyMappings, pack_path
 from .entity_resolver import aresolve_context
-from .path_retriever import find_causal_paths
-from .path_scorer import score_path
-from .rbac import require_analyst
+from .graph_cache import get_graph_cache
+from .hybrid_retriever import retrieve_paths
+from .rbac import require_admin, require_analyst
 from .schemas import (
     ResolveContextRequest,
     ResolveContextResponse,
@@ -50,15 +53,29 @@ from .schemas import (
     RetrievedPath,
 )
 
+logger = logging.getLogger(__name__)
+
 
 # ── Startup / cached resources ─────────────────────────────────────────────────
 
-@lru_cache(maxsize=1)
 def _get_graph() -> nx.DiGraph:
-    settings = get_settings()
-    base_dir = Path(__file__).resolve().parent.parent
-    ontology_dir = base_dir / settings.ontology_dir
-    return build_graph(ontology_dir / "nodes.yaml", ontology_dir / "edges.yaml")
+    """Return the in-memory ontology graph, built from live Neo4j — the only
+    source. There is no YAML/NetworkX-file fallback: if Neo4j is unreachable
+    this raises, and since `lifespan()` pre-warms this cache at startup, the
+    app fails fast at boot rather than silently serving stale local data.
+
+    Unlike the old bare `@lru_cache(maxsize=1)`, this is refreshable without
+    a process restart — see `POST /v1/admin/graph/refresh` and
+    `graph_cache.GraphCache`.
+    """
+    client = _get_neo4j_client()
+    if client is None:
+        raise RuntimeError(
+            "Neo4j is required but unreachable — cannot build the ontology graph. "
+            "Check NEO4J_URI/NEO4J_USER/NEO4J_PASSWORD in .env and that the "
+            "database is running and loaded (see docs/neo4j_data_model.md)."
+        )
+    return get_graph_cache().get(client)
 
 
 @lru_cache(maxsize=1)
@@ -66,9 +83,54 @@ def _get_mappings() -> OntologyMappings:
     return OntologyMappings()
 
 
+@lru_cache(maxsize=1)
+def _get_neo4j_client():
+    """Build a Neo4jClient from settings, or None if unreachable.
+
+    Neo4j is the single source of truth for graph data: `_get_graph()`
+    requires this client to build the in-memory ontology graph, and
+    `retrieve_paths()` uses it for live Cypher path queries in addition
+    to DFS over that same Neo4j-sourced in-memory graph. If this returns
+    None, `_get_graph()` raises rather than substituting local YAML data.
+    """
+    settings = get_settings()
+    try:
+        from graph_loader.neo4j_client import Neo4jClient
+        client = Neo4jClient(
+            uri=settings.neo4j_uri,
+            user=settings.neo4j_user,
+            password=settings.neo4j_password.get_secret_value(),
+            database=settings.neo4j_database,
+            max_pool_size=settings.neo4j_max_pool_size,
+        )
+        if not client.health_check():
+            logger.warning("Neo4j health check failed for %s", settings.neo4j_uri)
+            client.close()
+            return None
+        return client
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Neo4j client unavailable: %s", exc)
+        return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    # Pre-warm all caches so the first request is not cold
+    # Fail fast in production if Databricks isn't configured: serving
+    # synthetic RCA data silently in what's supposed to be a live deployment
+    # is worse than refusing to start (mirrors the Neo4j fail-fast below).
+    cfg = get_settings()
+    if cfg.is_production():
+        from rca_agent.databricks_client import _is_databricks_configured
+        if not _is_databricks_configured():
+            raise RuntimeError(
+                "environment=production requires Databricks to be configured "
+                "(DATABRICKS_HOST/DATABRICKS_HTTP_PATH/DATABRICKS_TOKEN in .env) — "
+                "refusing to start and silently serve synthetic RCA data in production."
+            )
+
+    # Pre-warm all caches so the first request is not cold. Neo4j client
+    # must be built before the graph, since the graph is fetched from it.
+    _get_neo4j_client()
     _get_graph()
     _get_mappings()
     # Trigger sentence-transformer + ChromaDB load at startup, not on first request
@@ -77,13 +139,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _get_embedding_store()
     except Exception:  # noqa: BLE001
         pass
+
+    from infrastructure.scheduler import start_scheduler, stop_scheduler
+    start_scheduler(_get_neo4j_client)
+
     yield
+
+    stop_scheduler()
+    client = _get_neo4j_client()
+    if client is not None:
+        client.close()
 
 
 # ── App factory ────────────────────────────────────────────────────────────────
 
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
     cfg = settings or get_settings()
+    configure_logging(level=cfg.log_level)
 
     app = FastAPI(
         title="Supply Chain Causal GraphRAG",
@@ -117,6 +189,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     # Mount versioned router
     app.include_router(_build_v1_router(), prefix="/v1")
 
+    # Prometheus scrape target — root-level by convention, not under /v1
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        body, content_type = metrics_response()
+        return Response(content=body, media_type=content_type)
+
     return app
 
 
@@ -140,6 +218,28 @@ def _build_v1_router() -> APIRouter:
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": "2.0.0"}
 
+    # ── Admin ──────────────────────────────────────────────────────────────────
+
+    @router.post("/admin/graph/refresh", tags=["admin"])
+    async def refresh_graph(
+        _user: TokenData = Depends(require_admin),
+    ) -> dict[str, Any]:
+        """Force an immediate rebuild of the in-memory ontology graph from
+        Neo4j, without restarting the process. Call this after loading new
+        data (``graph_loader.load_all`` or the incremental sync job) to make
+        it visible to RCA queries right away, instead of waiting for the
+        next scheduled refresh tick."""
+        client = _get_neo4j_client()
+        if client is None:
+            raise HTTPException(status_code=503, detail="Neo4j unreachable — cannot refresh graph")
+        graph = get_graph_cache().refresh(client)
+        return {
+            "status": "refreshed",
+            "node_count": graph.number_of_nodes(),
+            "edge_count": graph.number_of_edges(),
+            "built_at": get_graph_cache().built_at.isoformat() if get_graph_cache().built_at else None,
+        }
+
     # ── RCA endpoints ──────────────────────────────────────────────────────────
 
     @router.post("/rca/resolve-context", response_model=ResolveContextResponse, tags=["rca"])
@@ -158,11 +258,14 @@ def _build_v1_router() -> APIRouter:
         mappings = _get_mappings()
         if request.target_kpi not in G.nodes:
             raise HTTPException(status_code=400, detail=f"Unknown KPI: {request.target_kpi}")
-        paths = find_causal_paths(G, request.target_kpi, max_depth=5, max_paths=request.max_paths or 5)
-        retrieved: list[RetrievedPath] = []
-        for path in paths:
-            sc = score_path(G, path)
-            retrieved.append(pack_path(path, G, mappings, sc))
+        scored_paths = retrieve_paths(
+            G, request.target_kpi,
+            business_context=request.business_context,
+            max_paths=request.max_paths or 5,
+            max_depth=5,
+            neo4j_client=_get_neo4j_client(),
+        )
+        retrieved: list[RetrievedPath] = [pack_path(path, G, mappings, sc) for path, sc in scored_paths]
         resolved = {
             "sku": {"sku_id": request.business_context.get("sku_id"), "name": None, "category": None},
             "distribution_center": {"dc_id": request.business_context.get("dc_id"), "region": None},
@@ -250,6 +353,39 @@ def _build_v1_router() -> APIRouter:
                 "is_validated": bool(attrs.get("is_validated", False)),
             })
         return edges
+
+    @router.get("/graph/evidence-summary", tags=["graph"])
+    async def get_evidence_summary(
+        _user: TokenData = Depends(require_analyst),
+    ) -> dict[str, dict[str, Any]]:
+        """Evidence-record counts per driver/mediator — powers the Graph
+        Explorer's Investigation Surface mode. Sourced from mock instance
+        data (`InstanceRecord`-labeled nodes), outside the core-ontology
+        scope `_get_graph()` uses, so this queries Neo4j directly."""
+        client = _get_neo4j_client()
+        if client is None:
+            logger.warning("Evidence summary requested but Neo4j client is unavailable")
+            return {}
+        from .cypher_templates import EVIDENCE_SUMMARY_QUERY
+        rows = client.run_query(EVIDENCE_SUMMARY_QUERY, {})
+        return {
+            row["driver_id"]: {"count": row["evidence_count"], "latest_date": row["latest_date"]}
+            for row in rows
+            if row.get("driver_id")
+        }
+
+    @router.get("/graph/evidence/{node_id}", tags=["graph"])
+    async def get_driver_evidence(
+        node_id: str,
+        _user: TokenData = Depends(require_analyst),
+    ) -> list[dict[str, Any]]:
+        """Dated evidence records for a single driver/mediator node."""
+        client = _get_neo4j_client()
+        if client is None:
+            logger.warning("Driver evidence requested but Neo4j client is unavailable")
+            return []
+        from .cypher_templates import DRIVER_EVIDENCE_QUERY
+        return client.run_query(DRIVER_EVIDENCE_QUERY, {"driver_id": node_id})
 
     # ── Dashboard endpoint ─────────────────────────────────────────────────────
 
@@ -367,9 +503,16 @@ def _build_v1_router() -> APIRouter:
 
         # ── Stage 2+3: Path retrieval + 6-signal scoring (C1: pass context) ───
         t1 = time.perf_counter()
-        raw_paths = find_causal_paths(G, kpi, max_depth=5, max_paths=5)
+        scored_candidates = retrieve_paths(
+            G, kpi,
+            business_context=business_context,
+            time_window=time_window,
+            max_paths=5,
+            max_depth=5,
+            neo4j_client=_get_neo4j_client(),
+        )
         path_pairs: list[tuple[list[str], Any, Any]] = []
-        for path in raw_paths:
+        for path, _hybrid_rank_score in scored_candidates:
             bd = score_path_with_breakdown(
                 G, path,
                 business_context=business_context,
@@ -381,7 +524,7 @@ def _build_v1_router() -> APIRouter:
 
         lifecycle.append({
             "stage": "path_retrieval_and_scoring",
-            "method": "networkx_dfs + 6signal_scorer",
+            "method": "hybrid_retrieval(networkx+neo4j) + 6signal_scorer",
             "duration_ms": round((time.perf_counter() - t1) * 1000),
             "paths_found": len(path_pairs),
             "top_score": round(path_pairs[0][2].composite, 3) if path_pairs else 0,
@@ -462,7 +605,10 @@ def _build_v1_router() -> APIRouter:
                 return 0.0
             total_w, weighted_sum = 0.0, 0.0
             for rc in rc_list:
-                p = (rc.causal_effect.p_value if rc.causal_effect else 1.0)
+                if rc.causal_effect and rc.causal_effect.p_value is not None:
+                    p = rc.causal_effect.p_value
+                else:
+                    p = 1.0  # unavailable/absent p-value → treat as non-significant, not falsely confident
                 robustness = max(0.0, 1.0 - p)
                 w = rc.evidence_score * (0.5 + 0.5 * robustness)
                 weighted_sum += rc.evidence_score * w
@@ -559,6 +705,24 @@ def _build_v1_router() -> APIRouter:
             "path_depth_analyses": path_depth_analyses,
             "lifecycle": lifecycle,
         }
+
+    @router.post("/rca/predict", tags=["rca"])
+    async def post_rca_predict(
+        request: Request,
+        _user: TokenData = Depends(require_analyst),
+    ) -> dict[str, Any]:
+        """Predictive ("future-dates") RCA — a projection layer over existing
+        causal ATE priors, entirely separate from post_rca_query above. See
+        rca_agent/predictive_rca.py for the full explanation of why this is
+        not a new causal estimator."""
+        from rca_agent.predictive_rca import run_predictive_rca
+
+        body = await request.json()
+        query: str = body.get("query", "")
+        if not query:
+            raise HTTPException(status_code=422, detail="query is required")
+
+        return await run_predictive_rca(query, _get_graph(), _get_neo4j_client())
 
     # ── Settings / LLM health ──────────────────────────────────────────────────
 

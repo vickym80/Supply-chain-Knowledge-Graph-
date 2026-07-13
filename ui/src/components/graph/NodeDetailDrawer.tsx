@@ -1,7 +1,7 @@
 "use client";
 
-import type { GraphNode, GraphEdge } from "@/lib/types";
-import { ArrowLeft, ArrowRight, X, Route } from "lucide-react";
+import type { GraphNode, GraphEdge, DriverEvidenceRecord } from "@/lib/types";
+import { ArrowLeft, ArrowRight, X, Route, Microscope } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -28,6 +28,9 @@ interface Props {
   highlightedPath: string[] | null;
   onPathSelect: (path: string[] | null) => void;
   onClose: () => void;
+  // Only populated when the Graph Explorer's Investigation Surface mode is
+  // on and this node is an evidence-eligible category.
+  evidence?: DriverEvidenceRecord[];
 }
 
 function confColor(v: number) {
@@ -50,6 +53,7 @@ export function NodeDetailDrawer({
   highlightedPath,
   onPathSelect,
   onClose,
+  evidence,
 }: Props) {
   if (!node) return null;
 
@@ -93,6 +97,74 @@ export function NodeDetailDrawer({
             <p className="text-xs text-gray-600 leading-relaxed">
               {node.description}
             </p>
+          </div>
+        )}
+
+        {/* ── Evidence (Investigation Surface mode only) ──────────────────── */}
+        {evidence !== undefined && (
+          <div className="p-4">
+            <div className="flex items-center gap-1.5 mb-2.5">
+              <Microscope className="h-3.5 w-3.5 text-violet-500" />
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                Evidence Records
+              </p>
+              <span className="ml-auto text-[10px] font-semibold text-violet-600">
+                {evidence.length}
+              </span>
+            </div>
+            {evidence.length === 0 ? (
+              <p className="text-[11px] text-gray-400 italic">
+                No supporting evidence records — this is a theoretical causal
+                link with no dated instance data behind it yet.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                {evidence.slice(0, 10).map((ev) => (
+                  <div
+                    key={ev.evidence_id}
+                    className="rounded-lg border border-violet-100 bg-violet-50/40 px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-medium text-gray-700">
+                        {ev.evidence_type.replace(/_/g, " ")}
+                      </span>
+                      <span className="text-[9px] text-gray-400 tabular-nums">
+                        {ev.date}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-2 text-[9px] text-gray-500">
+                      {ev.observed_value !== null && (
+                        <span>
+                          observed <b className="text-gray-700">{ev.observed_value}</b>
+                          {ev.threshold_value !== null && (
+                            <> / threshold {ev.threshold_value}</>
+                          )}
+                        </span>
+                      )}
+                      {ev.severity && (
+                        <span
+                          className={cn(
+                            "rounded-full px-1.5 py-0.5 font-semibold",
+                            ev.severity === "high"
+                              ? "bg-red-100 text-red-600"
+                              : ev.severity === "medium"
+                                ? "bg-amber-100 text-amber-600"
+                                : "bg-gray-100 text-gray-500",
+                          )}
+                        >
+                          {ev.severity}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {evidence.length > 10 && (
+                  <p className="text-[9px] text-gray-400 text-center pt-0.5">
+                    +{evidence.length - 10} more record{evidence.length - 10 === 1 ? "" : "s"}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 

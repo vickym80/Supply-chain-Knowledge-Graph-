@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useRCAQuery } from "@/lib/hooks/useRCAQuery";
+import { usePredictiveRCAQuery } from "@/lib/hooks/usePredictiveRCAQuery";
 import { getLLMHealth } from "@/lib/api-client";
 import { QueryInput } from "@/components/rca/QueryInput";
 import { ResolvedContextPanel } from "@/components/rca/ResolvedContext";
@@ -12,12 +13,18 @@ import { InterventionList } from "@/components/rca/InterventionList";
 import { ExplanationStream } from "@/components/rca/ExplanationStream";
 import { LifecyclePipeline } from "@/components/rca/LifecyclePipeline";
 import { HopDepthCard } from "@/components/rca/HopDepthCard";
+import { PredictiveRiskPanel } from "@/components/rca/PredictiveRiskPanel";
 import { LoadingSkeleton } from "@/components/shared/LoadingSkeleton";
+import { cn } from "@/lib/utils";
 
 export default function RCAPage() {
+  const [mode, setMode] = useState<"diagnose" | "predict">("diagnose");
+
   const { state, submit, reset } = useRCAQuery();
   const [selectedPathId, setSelectedPathId] = useState<string | undefined>();
   const [showHopDepth, setShowHopDepth] = useState(false);
+
+  const predictive = usePredictiveRCAQuery();
 
   const { data: llmHealth } = useQuery({
     queryKey: ["llm-health"],
@@ -38,16 +45,55 @@ export default function RCAPage() {
 
   return (
     <div className="space-y-4">
-      <QueryInput onSubmit={submit} isLoading={isLoading} />
+      <div className="flex gap-2">
+        <button
+          onClick={() => setMode("diagnose")}
+          className={cn(
+            "rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+            mode === "diagnose" ? "bg-blue-600 text-white" : "bg-gray-100 text-gray-600 hover:bg-gray-200",
+          )}
+        >
+          Diagnose (what happened)
+        </button>
+        <button
+          onClick={() => setMode("predict")}
+          className={cn(
+            "rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+            mode === "predict" ? "bg-violet-600 text-white" : "bg-gray-100 text-gray-600 hover:bg-gray-200",
+          )}
+        >
+          Predict (what&apos;s coming)
+        </button>
+      </div>
 
-      {state.phase === "error" && (
+      <QueryInput
+        onSubmit={mode === "diagnose" ? submit : predictive.submit}
+        isLoading={mode === "diagnose" ? isLoading : predictive.state.phase === "loading"}
+      />
+
+      {mode === "predict" && (
+        <>
+          {predictive.state.phase === "error" && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+              {predictive.state.message}{" "}
+              <button onClick={predictive.reset} className="underline font-medium">Try again</button>
+            </div>
+          )}
+          {predictive.state.phase === "loading" && (
+            <LoadingSkeleton lines={10} className="rounded-xl border bg-white p-4" />
+          )}
+          {predictive.state.phase === "done" && <PredictiveRiskPanel data={predictive.state.data} />}
+        </>
+      )}
+
+      {mode === "diagnose" && state.phase === "error" && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {state.message}{" "}
           <button onClick={reset} className="underline font-medium">Try again</button>
         </div>
       )}
 
-      {isLoading && (
+      {mode === "diagnose" && isLoading && (
         <div className="grid grid-cols-3 gap-4">
           <LoadingSkeleton lines={8} className="col-span-1 rounded-xl border bg-white p-4" />
           <LoadingSkeleton lines={12} className="col-span-1 rounded-xl border bg-white p-4" />
@@ -55,7 +101,7 @@ export default function RCAPage() {
         </div>
       )}
 
-      {hasResults && (
+      {mode === "diagnose" && hasResults && (
         <>
           {/* Summary badge */}
           <div className="rounded-lg bg-blue-600 px-4 py-3 text-sm text-white font-medium">
@@ -81,6 +127,7 @@ export default function RCAPage() {
                 paths={state.data.candidate_paths}
                 selectedPathId={selectedPathId}
                 onSelect={setSelectedPathId}
+                targetKpi={state.data.target_kpi}
               />
 
               {/* Hop depth toggle button */}

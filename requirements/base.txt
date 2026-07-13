@@ -33,6 +33,10 @@ numpy>=1.26.4
 # Redis
 redis[hiredis]>=5.0.3
 
+# Scheduling (in-process — see infrastructure/scheduler.py for why this is
+# APScheduler rather than Airflow/Celery/a k8s CronJob)
+apscheduler>=3.10.4
+
 # Observability
 structlog>=24.1.0
 opentelemetry-sdk>=1.23.0
@@ -50,5 +54,11 @@ passlib[bcrypt]>=1.7.4
 # Rate Limiting
 slowapi>=0.1.9
 
-# Databricks (optional — comment out if not using Databricks)
-# databricks-sql-connector>=3.1.0
+# Databricks — gated at runtime by DATABRICKS_HOST/HTTP_PATH/TOKEN in .env
+# (see rca_agent/databricks_client.py::_is_databricks_configured()); with no
+# credentials set, the app falls back to the simulated live feed and this
+# dependency is simply unused, so it's safe to always install.
+databricks-sql-connector>=3.1.0
+
+# NL2Cypher POC (optional — comment out if not testing this feature)
+neo4j-graphrag>=1.18.0

@@ -1,8 +1,11 @@
 """Hybrid causal path retriever.
 
 Merges results from three sources:
-  1. NetworkX DFS (always available, in-memory)
-  2. Neo4j Cypher traversal (production, when client configured)
+  1. NetworkX DFS over the in-memory graph `_get_graph()` builds from
+     live Neo4j at startup — not an independent YAML fallback, just a
+     fast in-process traversal of a Neo4j-sourced snapshot.
+  2. Neo4j Cypher traversal (a fresh, live query — catches data that
+     changed in Neo4j since the in-memory snapshot was built)
   3. Vector similarity cache (warm cache of prior retrievals)
 
 Deduplicates by path signature, scores all candidates with the 6-signal
@@ -56,7 +59,7 @@ def retrieve_paths(
     ctx = business_context or {}
     all_paths: list[list[str]] = []
 
-    # Source 1: NetworkX DFS (always runs — fast, no external dependency)
+    # Source 1: NetworkX DFS over the Neo4j-sourced in-memory graph
     nx_paths = find_causal_paths(G, target_kpi, max_depth=max_depth, max_paths=max_paths * 2)
     all_paths.extend(nx_paths)
     logger.debug("NetworkX returned %d paths", len(nx_paths))
